@@ -1,0 +1,250 @@
+"""Every value of this module that rests on a fact nobody has verified.
+
+No firewall was available while this module was written, and the vendor's
+published examples do not show everything the module needs. Each value below
+is a best guess. Its comment gives the verification item of the statement of
+work it belongs to (V1.1 to V1.11, or UNNUMBERED when the statement of work
+lists no item for it), what is assumed, and where the guess comes from.
+
+No other file of the module may hard-code one of these values. A lab
+confirmation is therefore a change to this file and to the recorded
+exchanges, and to nothing else. `docs/verification-report.md` lists the same
+items with the way a lab closes each one.
+
+Values that the vendor's documentation does show (the request envelope, the
+`fqdn` key, the member lists of a rule, the partial commit command) are not
+assumptions and live next to the code that uses them.
+"""
+
+from __future__ import annotations
+
+from typing import Dict, Optional, Tuple
+
+# ---------------------------------------------------------------------------
+# V1.1  The REST version segment each supported PAN-OS release accepts.
+# ---------------------------------------------------------------------------
+# Assumed: the segment has the form "v<major>.<minor>". The module never
+# guesses the segment itself: `vendor_options.rest_version` is required, and
+# this pattern only refuses a value that could not be a version segment.
+# Source: the vendor's examples print "v11.0" and one knowledge base article
+# prints "v10.2"; no vendor page maps releases to segments.
+REST_VERSION_PATTERN = r"^v[0-9]{1,2}\.[0-9]{1,2}$"
+
+# ---------------------------------------------------------------------------
+# V1.2  The JSON keys and values of a drop rule.
+# ---------------------------------------------------------------------------
+# Assumed: a security rule takes the keys below, with the action value "drop"
+# for a silent discard. Source: the vendor's only rule example shows
+# "action": "allow"; "log-setting" appears in the vendor's Panorama pre-rule
+# example; "drop", "log-end" and "description" appear in no vendor example
+# and are taken from the statement of work, section 1.4.
+RULE_ACTION_KEY = "action"
+RULE_ACTION_DROP = "drop"
+RULE_ACTION_ALLOW = "allow"
+RULE_LOG_END_KEY = "log-end"
+RULE_LOG_END_ON = "yes"
+RULE_DESCRIPTION_KEY = "description"
+RULE_LOG_SETTING_KEY = "log-setting"
+
+# ---------------------------------------------------------------------------
+# V1.3  The REST resource and body of a service object.
+# ---------------------------------------------------------------------------
+# Assumed: the resource is "Objects/Services" and the body nests the port
+# under the protocol name, with the port as a string. Source: no vendor page
+# read for this module shows a service object; the shape follows the address
+# object example and the statement of work, section 1.2.
+SERVICE_RESOURCE = "Objects/Services"
+SERVICE_PROTOCOL_KEY = "protocol"
+SERVICE_PORT_KEY = "port"
+# Assumed: a service entry that also restricts the source port carries this
+# key. An existing object that holds it does not equal the object of a payload.
+SERVICE_SOURCE_PORT_KEY = "source-port"
+
+
+def service_fields(protocol: str, port: int) -> Dict[str, object]:
+    """Return the vendor fields of a service object (V1.3, assumed shape)."""
+    return {SERVICE_PROTOCOL_KEY: {protocol: {SERVICE_PORT_KEY: str(port)}}}
+
+
+# ---------------------------------------------------------------------------
+# V1.4  The call that reads a rule from the running configuration.
+# ---------------------------------------------------------------------------
+# Assumed: the XML API request "type=config, action=show" with the xpath of
+# the rule returns the rule from the running configuration, and answers with
+# an `entry` element named after the rule when the rule is present.
+# Source: the vendor's configuration API page lists "action=show" for the
+# active configuration and "action=get" for the candidate configuration; it
+# shows no request, no xpath and no answer. The xpath below follows the one
+# vendor example of a device xpath ("/config/devices/entry[@name=
+# 'localhost.localdomain']/...") and is otherwise a guess.
+# Consequence if it holds: the administrator role needs the XML API feature
+# "Configuration", which the statement of work does not grant (see
+# docs/sow-findings.md and docs/admin-role.md).
+RUNNING_DEVICE_NAME = "localhost.localdomain"
+
+
+def running_rule_query(vsys: str, rule_name: str) -> Tuple[Tuple[str, str], ...]:
+    """Return the XML API query that reads one rule as it is in force (V1.4).
+
+    The caller has already confirmed that both names hold only characters
+    that need no quoting inside an xpath literal.
+    """
+    xpath = (
+        f"/config/devices/entry[@name='{RUNNING_DEVICE_NAME}']"
+        f"/vsys/entry[@name='{vsys}']"
+        f"/rulebase/security/rules/entry[@name='{rule_name}']"
+    )
+    return (("type", "config"), ("action", "show"), ("xpath", xpath))
+
+
+# Assumed: the answer holds the rule as an `entry` element whose children
+# carry the same names as the keys of the REST rule body, each with `member`
+# elements. Source: none for this request; the names are those of the
+# vendor's REST rule example.
+RUNNING_ENTRY_TAG = "entry"
+RUNNING_MEMBER_TAG = "member"
+RUNNING_SOURCE_TAG = "source"
+RUNNING_DESTINATION_TAG = "destination"
+RUNNING_SERVICE_TAG = "service"
+
+# Assumed: when the rule is not in the running configuration the answer is
+# either a success without an `entry`, or an error whose code or text is one
+# of these. Source: the vendor's error code table names 7 "Object not
+# present" and 13 "Object not found"; the text is a guess.
+RUNNING_ABSENT_CODES = ("7", "13")
+RUNNING_ABSENT_TEXT_MARKERS = ("no such node", "object not present")
+
+# ---------------------------------------------------------------------------
+# V1.5  The answers when another administrator holds a lock.
+# ---------------------------------------------------------------------------
+# Assumed: a write or a commit refused because of a config lock or a commit
+# lock carries one of these fragments in its message. Source: one vendor
+# knowledge base article quotes the web interface error "Other administrators
+# are holding device-wide commit locks."; it does not say the API returns
+# that text. The other fragments are guesses. Matching is case-insensitive.
+LOCK_TEXT_MARKERS = (
+    "commit lock",
+    "commit-lock",
+    "config lock",
+    "config-lock",
+    "configuration is locked",
+    "is locked by",
+)
+
+# ---------------------------------------------------------------------------
+# V1.6  The job status fields and values of a finished commit.
+# ---------------------------------------------------------------------------
+# Assumed: a finished job has status "FIN" and result "OK" or "FAIL".
+# Source: the vendor's only job example is a running job (status "ACT",
+# result "PEND"); the finished values come from no vendor page.
+JOB_STATUS_FINISHED = ("FIN",)
+JOB_RESULT_OK = ("OK",)
+JOB_RESULT_FAILED = ("FAIL",)
+# Assumed: the job list of the operational command "show jobs all" holds one
+# `job` element per job with the same fields as a single job, and the type of
+# a commit job is one of these. Source: the vendor's single-job example shows
+# the type "Commit"; the list request appears in no vendor page read.
+JOBS_ALL_CMD = "<show><jobs><all></all></jobs></show>"
+JOB_TYPES_COMMIT = ("Commit",)
+
+# ---------------------------------------------------------------------------
+# V1.7  The HTTP status that accompanies each REST error code.
+# ---------------------------------------------------------------------------
+# The module classifies on the error code in the body and needs no table of
+# statuses. Two status values are used only when an answer carries no code:
+# assumed, a request refused for rate uses 429; the vendor documents no rate
+# limit and no such answer.
+HTTP_STATUS_RATE_LIMITED = 429
+# Assumed: a read by name of something that does not exist is answered with
+# the REST error code 5 (classified NOT_FOUND) or with a success that holds
+# no entry. Source: the vendor's error table ("Not found. The requested
+# entity was not found."); no vendor example shows the answer.
+
+# ---------------------------------------------------------------------------
+# V1.8  The item names of the Admin Role profile's REST API tab.
+# ---------------------------------------------------------------------------
+# Not used by the code. Held here so that docs/admin-role.md and the lab
+# confirmation change one place. Assumed names; the vendor's pages list only
+# the four categories Objects, Policies, Network and Device.
+ADMIN_ROLE_REST_ITEMS = (
+    "Objects > Addresses",
+    "Objects > Services",
+    "Policies > Security Rules",
+)
+ADMIN_ROLE_XML_FEATURES = ("Commit", "Operational Requests", "Configuration")
+
+# ---------------------------------------------------------------------------
+# V1.9  Whether a drop rule ends a connection that is already established.
+# ---------------------------------------------------------------------------
+# Not known. None means "not confirmed"; `capabilities()` reports it as is.
+DROP_ENDS_ESTABLISHED_SESSIONS: Optional[bool] = None
+
+# ---------------------------------------------------------------------------
+# V1.10  The characters PAN-OS accepts in a rule name and an object name.
+# ---------------------------------------------------------------------------
+# Assumed: exactly the documented set (letters, digits, spaces, hyphens and
+# underscores), at most 63 characters; a dot is refused until a lab shows it
+# is accepted. Source: the vendor's web interface help for address objects
+# and security rules. The same help gives the limit of a rule description.
+NAME_MAX_LENGTH = 63
+NAME_PATTERN = r"^[A-Za-z0-9 _-]+$"
+NAME_ALLOWED_CHARACTERS = "letters, digits, spaces, hyphens, underscores"
+RULE_DESCRIPTION_MAX_LENGTH = 1024
+
+# ---------------------------------------------------------------------------
+# V1.11  The request that returns model, serial number and software version.
+# ---------------------------------------------------------------------------
+# Assumed: the operational command below answers with a `system` element
+# that holds these three child elements. Source: no vendor page read for
+# this module shows the request or its answer.
+SYSTEM_INFO_CMD = "<show><system><info></info></system></show>"
+SYSTEM_INFO_PATH = "./result/system"
+SYSTEM_INFO_MODEL = "model"
+SYSTEM_INFO_SERIAL = "serial"
+SYSTEM_INFO_VERSION = "sw-version"
+
+# ---------------------------------------------------------------------------
+# UNNUMBERED  Facts the statement of work lists no verification item for.
+# ---------------------------------------------------------------------------
+# Paging of a REST list. Assumed: "limit" and "offset" page a list call.
+# Source: none; the vendor's method table documents name, location and
+# output-format only. The module uses them for the health check (a page of
+# one, statement of work section 1.2) and to continue a list whose first
+# answer reports more entries than it holds. Setting the page size to None
+# makes the health check send the documented list call without a page size.
+LIST_LIMIT_PARAM = "limit"
+LIST_OFFSET_PARAM = "offset"
+HEALTH_LIST_PAGE_SIZE: Optional[int] = 1
+
+# The "ip-netmask" key in a create request. Assumed to be accepted on create
+# as it is returned on read. Source: the vendor shows the key in a read
+# answer only.
+ADDRESS_IP_NETMASK_KEY = "ip-netmask"
+
+# A disabled rule. Assumed: a rule that is switched off carries
+# "disabled": "yes". Source: none.
+RULE_DISABLED_KEY = "disabled"
+RULE_DISABLED_ON = "yes"
+
+# A negated match. Assumed: a rule that matches everything except its listed
+# sources or destinations carries one of these keys with "yes". Source: none.
+RULE_NEGATE_KEYS = ("negate-source", "negate-destination")
+RULE_NEGATE_ON = "yes"
+
+# A move that changes nothing. Assumed: moving a rule to the place it already
+# occupies may be refused with this module-level code. Source: the vendor's
+# error table gives code 14 "Operation not possible" with the example of
+# moving a rule up when it is already at the top. The module then reads the
+# rule order and accepts the refusal only when the rule is where it belongs.
+MOVE_NOOP_CAUSE_CODES = (14,)
+
+# A refused key. Assumed: the XML API answers a key it does not accept with
+# code 403 and a text holding this fragment. Source: the vendor's error table
+# describes 403 as "including invalid key or insufficient admin access
+# rights" and gives no text that tells the two apart.
+INVALID_CREDENTIAL_MARKERS = ("invalid credential",)
+
+# The number of addresses one FQDN object resolves to. Source: a vendor
+# knowledge base article written for PAN-OS 7.1 and higher; not re-confirmed
+# for the supported releases.
+FQDN_MAX_RESOLVED_ADDRESSES = 32

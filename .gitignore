@@ -1,0 +1,23 @@
+# Python and tool caches
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.semgrep/
+# Virtual environments
+venv/
+.venv/
+# Never commit credentials or lab captures that could hold them
+.env
+.env.*
+*.pem
+*.key
+*.crt
+*.p12
+*.tfvars
+credentials*
+secrets*
+tests/recordings/lab/

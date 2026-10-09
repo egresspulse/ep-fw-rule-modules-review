@@ -1,0 +1,30 @@
+# Tool configuration only. The module has no runtime dependency beyond the
+# Python standard library; the test tools come from the surrounding virtual
+# environment and are not declared here.
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "tests"]
+testpaths = ["tests"]
+addopts = "--strict-markers -m 'not integration'"
+markers = [
+    "integration: needs a lab PAN-OS firewall; skipped unless PANOS_LAB_URL is set",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["src/palo_alto_panos"]
+
+[tool.coverage.report]
+show_missing = true
+
+[tool.mypy]
+strict = true
+python_version = "3.14"
+
+[tool.ruff]
+line-length = 88
+target-version = "py314"
+
+[tool.black]
+line-length = 88
+target-version = ["py314"]

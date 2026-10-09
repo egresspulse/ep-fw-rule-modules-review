@@ -1,0 +1,1304 @@
+"""The adapter: every method of the plug-in interface, for PAN-OS.
+
+The adapter owns the order of requests and nothing else. What a request
+looks like is decided in `translate` and `xmlapi`, what an answer means in
+`classify`, how a request travels in `transport`, and which unverified
+vendor facts all of that rests on in `assumptions`.
+
+How a call is kept safe:
+
+* Reads come first. Nothing is written until the rule and every object have
+  been read by name and compared with the payload (A.2.5).
+* Every write registers its own undo. When a call fails before a commit has
+  been accepted, the undo steps run in reverse order, so the candidate
+  configuration is left as the call found it (A.2.8).
+* The only commit the module can build is the partial commit of its own
+  administrator (section 1.5). The module sets and removes no lock, and a
+  lock held by someone else ends the call with `LOCKED` (A.2.7).
+* A transient fault is returned as a result, never raised (A.7). The private
+  exception `_Abort` only carries a classified failure from the step that
+  met it to the public method that turns it into a result.
+
+One adapter object serves one caller at a time: it sends one request at a
+time per firewall and starts no thread.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import secrets
+import ssl
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+
+from . import assumptions, translate, xmlapi
+from .classify import (
+    CAUSE_REFERENCE_COUNT,
+    JOB_FAILED,
+    JOB_OK,
+    JOB_RUNNING,
+    Verdict,
+    activation_failed,
+    classify_failure,
+    classify_job,
+    classify_rest,
+    classify_xml,
+)
+from .contract import (
+    AUTH_FAILED,
+    CONFLICT,
+    NOT_FOUND,
+    STATE_ABSENT,
+    STATE_ACTIVATING,
+    STATE_ENFORCED,
+    STATE_FAILED,
+    STATE_STAGED,
+    TIMEOUT,
+    VALIDATION,
+    VENDOR_ERROR,
+    VENDOR_TAG,
+    AuthResult,
+    Capabilities,
+    Context,
+    HealthResult,
+    IncompleteListError,
+    ManagedRule,
+    ObservedRule,
+    RuleResult,
+    VendorResponse,
+)
+from .redact import redact
+from .translate import (
+    KIND_ADDRESS,
+    KIND_SERVICE,
+    ObjectSpec,
+    RuleSpec,
+    RuleView,
+    Settings,
+    ValidationFailure,
+)
+from .transport import (
+    LOGGER_NAME,
+    MIN_ATTEMPT_SECONDS,
+    Deadline,
+    HttpRequest,
+    Reply,
+    Transport,
+    UrllibWire,
+    Wire,
+)
+
+# The releases the statement of work names as supported (section 1.1).
+SUPPORTED_VERSIONS = ("11.1", "11.2", "12.1")
+
+# Part of every budget is held back so that a call that fails late can still
+# undo what it staged (A.2.8) before the budget ends (A.2.11).
+CLEANUP_SHARE = 0.25
+CLEANUP_CAP_SECONDS = 5.0
+
+# The wait between two reads of a commit job. A choice of the module.
+JOB_POLL_SECONDS = 2.0
+
+# A list that is still incomplete after this many pages is given up.
+MAX_LIST_PAGES = 1000
+
+EXCERPT_CHARACTERS = 300
+
+# What reading a body as JSON can raise. Named once, in the parenthesised form
+# every tool of the build can parse.
+_NOT_JSON = (UnicodeDecodeError, json.JSONDecodeError, RecursionError)
+KEY_HEADER = "X-PAN-KEY"
+
+WireFactory = Callable[[str, str], Wire]
+
+
+@dataclass(frozen=True)
+class _Failure:
+    """A classified failure on its way to becoming a result."""
+
+    error_class: str
+    retryable: bool
+    detail: str
+    state: str = STATE_FAILED
+    activation_id: Optional[str] = None
+
+
+class _Abort(Exception):
+    """Carries a `_Failure` from a step to the public method. Never escapes."""
+
+    def __init__(self, failure: _Failure) -> None:
+        super().__init__(failure.detail)
+        self.failure = failure
+
+
+@dataclass(frozen=True)
+class _Undo:
+    """How to take back one write of the current call."""
+
+    name: str
+    requests: Tuple[HttpRequest, ...]
+    created_object: bool = False
+
+
+@dataclass
+class _Call:
+    """Everything one public method call carries from step to step."""
+
+    settings: Settings
+    method: str
+    request_id: str
+    started: float
+    overall: Deadline
+    deadline: Deadline
+    transport: Transport
+    secrets: Set[str] = field(repr=False)
+    rule_name: Optional[str] = None
+    renewed: bool = False
+    keep_staged: bool = False
+    undo: List[_Undo] = field(default_factory=list)
+    last: VendorResponse = field(default_factory=VendorResponse)
+    observed: Optional[ObservedRule] = None
+
+
+class PaloAltoPanosAdapter:
+    """Applies and removes drop rules on one PAN-OS firewall per call."""
+
+    def __init__(
+        self,
+        wire_factory: Optional[WireFactory] = None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+        jitter: Optional[Callable[[float, float], float]] = None,
+    ) -> None:
+        """Create an adapter.
+
+        Parameters:
+            wire_factory: builds the network seam from a CA bundle and a TLS
+                floor; tests pass one that replays recorded exchanges.
+            clock: a monotonic clock, injected so tests control time.
+            sleep: waits between retries and job reads.
+            jitter: draws a wait between two bounds; the default uses the
+                operating system's random source.
+        """
+        self._wire_factory: WireFactory = wire_factory or UrllibWire
+        self._clock = clock
+        self._sleep = sleep
+        self._jitter = jitter or secrets.SystemRandom().uniform
+        self._logger = logging.getLogger(LOGGER_NAME)
+        # API keys obtained with a user and password, held in memory only
+        # (A.2.10), by firewall, user and password.
+        self._keys: Dict[Tuple[str, str, str], str] = {}
+
+    # ------------------------------------------------------------------
+    # Interface of A.4
+    # ------------------------------------------------------------------
+
+    def capabilities(self) -> Capabilities:
+        """Describe the module; no network call (A.4.1)."""
+        return Capabilities(
+            vendor=VENDOR_TAG,
+            supported_versions=list(SUPPORTED_VERSIONS),
+            destination_kinds=["fqdn", "ip", "cidr"],
+            credential_kinds=["api_key", "user_password"],
+            placement_modes=["top", "before"],
+            max_rule_name_length=assumptions.NAME_MAX_LENGTH,
+            max_object_name_length=assumptions.NAME_MAX_LENGTH,
+            max_comment_length=assumptions.RULE_DESCRIPTION_MAX_LENGTH,
+            allowed_name_characters=assumptions.NAME_ALLOWED_CHARACTERS,
+            activation_model="commit",
+            activation_scoped_to_own_changes=True,
+            fqdn_max_resolved_addresses=assumptions.FQDN_MAX_RESOLVED_ADDRESSES,
+            drop_ends_established_sessions=assumptions.DROP_ENDS_ESTABLISHED_SESSIONS,
+        )
+
+    def authenticate(self, ctx: Context) -> AuthResult:
+        """Obtain the API key (A.4.2).
+
+        With a user and password the key request is sent and the key is held
+        in memory. An API key supplied in the context is accepted without a
+        request; the result then says `verified: false`.
+        """
+        return self._session(ctx, "authenticate", renew_only=False)
+
+    def refresh_session(self, ctx: Context) -> AuthResult:
+        """Renew the API key (A.4.2).
+
+        Repeats the key request when the context holds a user and password;
+        otherwise there is nothing to renew with and the result is
+        `AUTH_FAILED` (section 1.3).
+        """
+        return self._session(ctx, "refresh_session", renew_only=True)
+
+    def health_check(self, ctx: Context) -> HealthResult:
+        """Prove reachability, TLS, sign-in and read access (A.4.3).
+
+        Two requests, both read-only: one REST list call with a page of one,
+        and the system information request of the XML API. Nothing is
+        written, nothing is staged and no lock is taken.
+        """
+        info: Dict[str, Optional[str]] = {}
+
+        def body(call: _Call) -> RuleResult:
+            size = assumptions.HEALTH_LIST_PAGE_SIZE
+            request = translate.list_rules(call.settings, limit=size)
+            verdict, _, _ = self._rest(call, request)
+            if not verdict.ok:
+                raise self._stop(verdict, "REST list call")
+            verdict, answer, _ = self._xml(call, xmlapi.system_info_request())
+            if not verdict.ok or answer is None:
+                raise self._stop(verdict, "system information request")
+            info.update(xmlapi.parse_system_info(answer))
+            return self._done(call, STATE_ABSENT)
+
+        result = self._run(ctx, "health_check", None, body, reserve=False)
+        version = info.get("software_version")
+        supported: Optional[bool] = None
+        if version is not None:
+            supported = any(version.startswith(f"{v}.") for v in SUPPORTED_VERSIONS)
+        return HealthResult(
+            model=info.get("model"),
+            serial=info.get("serial"),
+            software_version=version,
+            software_supported=supported,
+            **_outcome(result),
+        )
+
+    def apply_block_rule(
+        self, ctx: Context, rule_payload: Dict[str, Any]
+    ) -> RuleResult:
+        """Create one drop rule from the payload of A.6 (A.4.4).
+
+        Order: read the rule and its three objects; compare; create what is
+        missing; create the rule; move it to its place; commit when
+        `activate` is true; read the rule back from the running
+        configuration. A rule already present with the same content is
+        success with `already_present: true` and nothing is written.
+        """
+
+        def body(call: _Call) -> RuleResult:
+            plan = translate.plan_block(rule_payload, call.settings)
+            call.rule_name = plan.rule.name
+            if plan.activate:
+                self._require_admin(call)
+            existing = self._read_rule(call, plan.rule.name)
+            missing = self._missing_objects(call, plan.objects)
+            if existing is not None:
+                view = translate.rule_view(existing)
+                call.observed = translate.observed_rule(view)
+                if not translate.rule_matches(plan.rule, view):
+                    raise _conflict(f"rule {plan.rule.name} exists with other content")
+                return self._present(call, [plan.rule], [], plan.rule.name)
+            self._require_anchor(call)
+            for spec in missing:
+                self._create_object(call, spec)
+            self._create_rule(call, plan.rule)
+            self._place(call, plan.rule.name)
+            if not plan.activate:
+                return self._done(call, STATE_STAGED, rule_id=plan.rule.name)
+            return self._activate(call, [plan.rule], [], plan.rule.name)
+
+        request_id = translate.peek_request_id(rule_payload)
+        return self._run(ctx, "apply_block_rule", request_id, body)
+
+    def remove_block_rule(self, ctx: Context, rule_id: str) -> RuleResult:
+        """Delete one rule and the objects no other rule uses (A.4.5).
+
+        A rule that is already absent is success. A rule that is gone from
+        the candidate configuration and still in force (an earlier removal
+        that was staged and never committed) is committed and confirmed.
+        """
+
+        def body(call: _Call) -> RuleResult:
+            name = translate.check_name(rule_id, "rule_id", call.settings.prefix)
+            call.rule_name = name
+            self._require_admin(call)
+            return self._remove_rules(call, [name], name)
+
+        return self._run(ctx, "remove_block_rule", None, body)
+
+    def verify_status(self, ctx: Context, rule_name: str) -> RuleResult:
+        """Report the state of one rule, read-only (A.4.6).
+
+        `enforced` when the rule is in the running configuration; else
+        `staged` when it is in the candidate configuration, or `activating`
+        when a commit job of the module's administrator is still running;
+        else `absent`. A rule that is in force but switched off is reported
+        as `CONFLICT`, because it no longer blocks anything.
+        """
+
+        def body(call: _Call) -> RuleResult:
+            name = translate.check_name(rule_name, "rule_name", call.settings.prefix)
+            call.rule_name = name
+            running = self._read_running(call, name)
+            if running is not None:
+                call.observed = translate.observed_rule(running)
+                if not running.enabled:
+                    raise _conflict(f"rule {name} is in force but disabled")
+                return self._done(call, STATE_ENFORCED, rule_id=name)
+            candidate = self._read_rule(call, name)
+            if candidate is None:
+                return self._done(call, STATE_ABSENT, rule_id=name)
+            call.observed = translate.observed_rule(translate.rule_view(candidate))
+            job = self._own_commit_job(call)
+            state = STATE_STAGED if job is None else STATE_ACTIVATING
+            return self._done(call, state, rule_id=name, activation_id=job)
+
+        return self._run(ctx, "verify_status", None, body, reserve=False)
+
+    def list_managed_rules(self, ctx: Context) -> List[ManagedRule]:
+        """List every rule whose name begins with the managed prefix (A.4.8).
+
+        The list is read from the candidate configuration, which is what the
+        REST API serves.
+
+        Raises:
+            IncompleteListError: the complete list could not be read. The
+                interface gives this method no other way to report a failure
+                and a short list is forbidden; the exception carries the
+                classified result, including `retryable`.
+        """
+        rules: List[ManagedRule] = []
+
+        def body(call: _Call) -> RuleResult:
+            prefix = call.settings.prefix
+            for view in self._list_rules(call):
+                if view.name.startswith(prefix):
+                    rules.append(translate.managed_rule(view))
+            return self._done(call, STATE_ABSENT)
+
+        result = self._run(ctx, "list_managed_rules", None, body, reserve=False)
+        if not result.succeeded:
+            raise IncompleteListError(result)
+        return rules
+
+    def apply_provider_block(
+        self, ctx: Context, block_payload: Dict[str, Any]
+    ) -> RuleResult:
+        """Block one destination for every source but the exempt ones (A.4.7).
+
+        One drop rule for all sources and, directly ahead of it, one allow
+        rule for the exempt sources. A changed exempt list changes the allow
+        rule in place with one `PUT`; the drop rule is never touched for
+        that. An empty exempt list means the drop rule alone.
+        """
+
+        def body(call: _Call) -> RuleResult:
+            plan = translate.plan_provider_block(block_payload, call.settings)
+            call.rule_name = plan.deny.name
+            if plan.activate:
+                self._require_admin(call)
+            return self._apply_provider(call, plan)
+
+        request_id = translate.peek_request_id(block_payload)
+        return self._run(ctx, "apply_provider_block", request_id, body)
+
+    def remove_provider_block(self, ctx: Context, rule_id: str) -> RuleResult:
+        """Remove both rules of a provider block and their unused objects."""
+
+        def body(call: _Call) -> RuleResult:
+            prefix = call.settings.prefix
+            deny, allow = translate.parse_provider_rule_id(rule_id, prefix)
+            call.rule_name = deny
+            self._require_admin(call)
+            return self._remove_rules(call, [allow, deny], rule_id)
+
+        return self._run(ctx, "remove_provider_block", None, body)
+
+    def activate(self, ctx: Context) -> RuleResult:
+        """Commit everything the module's administrator has staged (A.4.9).
+
+        One partial commit, one job. "There are no changes to commit." is
+        success.
+        """
+
+        def body(call: _Call) -> RuleResult:
+            self._require_admin(call)
+            job = self._commit(call)
+            if job is not None:
+                self._await_job(call, job)
+            return self._done(call, STATE_ENFORCED, activation_id=job)
+
+        return self._run(ctx, "activate", None, body)
+
+    def close(self, ctx: Context) -> None:
+        """Forget the keys held for this firewall (A.4.10).
+
+        PAN-OS has no sign-out request for an API key, so nothing is sent.
+        Calling it twice, or with a context that is not valid, does nothing.
+        """
+        try:
+            base_url = translate.settings_from_context(ctx).base_url
+        except ValidationFailure:
+            return
+        for holder in [key for key in self._keys if key[0] == base_url]:
+            del self._keys[holder]
+
+    # ------------------------------------------------------------------
+    # The frame around every call
+    # ------------------------------------------------------------------
+
+    def _run(
+        self,
+        ctx: Context,
+        method: str,
+        request_id: Optional[str],
+        body: Callable[[_Call], RuleResult],
+        *,
+        reserve: bool = True,
+    ) -> RuleResult:
+        """Validate the context, run one method body and classify its end.
+
+        Parameters:
+            ctx: the connection context.
+            method: the public method name, for log lines.
+            request_id: the id of the payload, when the method has one.
+            body: the steps of the method; it returns the success result or
+                raises `_Abort` or `ValidationFailure`.
+            reserve: hold back part of the budget for undo steps; False for
+                the methods that write nothing.
+        """
+        started = self._clock()
+        call_id = request_id or _context_request_id(ctx) or str(uuid.uuid4())
+        try:
+            settings = translate.settings_from_context(ctx)
+            wire = self._wire_factory(settings.ca_pem, settings.tls_floor)
+        except ValidationFailure as refused:
+            return _refused(call_id, refused.detail)
+        except ssl.SSLError:
+            return _refused(call_id, "ca_pem holds no certificate that can be loaded")
+        seconds = settings.deadline_seconds
+        held_back = min(seconds * CLEANUP_SHARE, CLEANUP_CAP_SECONDS) if reserve else 0
+        overall = Deadline(self._clock, seconds)
+        secret_values = settings.secrets()
+        call = _Call(
+            settings=settings,
+            method=method,
+            request_id=call_id,
+            started=started,
+            overall=overall,
+            deadline=overall.shortened(held_back),
+            transport=Transport(
+                wire,
+                settings.base_url,
+                clock=self._clock,
+                sleep=self._sleep,
+                jitter=self._jitter,
+                secrets=secret_values,
+                log_fields={"request_id": call_id, "method": method},
+            ),
+            secrets=secret_values,
+        )
+        try:
+            result = body(call)
+        except ValidationFailure as refused:
+            result = self._failed(call, _Failure(VALIDATION, False, refused.detail))
+        except _Abort as stop:
+            result = self._failed(call, stop.failure)
+        self._log_call(call, result)
+        return result
+
+    def _failed(self, call: _Call, failure: _Failure) -> RuleResult:
+        """Undo what the call staged, then build the failure result.
+
+        Nothing is undone once a commit has been accepted: the staged
+        changes may already be in force, and deleting them from the
+        candidate configuration would make the two configurations disagree.
+        """
+        detail = failure.detail
+        created = [step.name for step in call.undo if step.created_object]
+        if not call.keep_staged:
+            left = self._undo_all(call)
+            created = [name for name in created if name in left]
+            if left:
+                detail = f"{detail}; not undone: {', '.join(left)}"
+        return RuleResult(
+            request_id=call.request_id,
+            succeeded=False,
+            state=failure.state,
+            rule_name=call.rule_name,
+            retryable=failure.retryable,
+            error_class=failure.error_class,
+            error_detail=str(redact(detail, call.secrets)),
+            activation_id=failure.activation_id,
+            created_objects=created,
+            vendor_response=call.last,
+            observed=call.observed,
+        )
+
+    def _done(
+        self,
+        call: _Call,
+        state: str,
+        *,
+        rule_id: Optional[str] = None,
+        already_present: bool = False,
+        activation_id: Optional[str] = None,
+    ) -> RuleResult:
+        """Build the success result of a call."""
+        return RuleResult(
+            request_id=call.request_id,
+            succeeded=True,
+            state=state,
+            rule_id=rule_id,
+            rule_name=call.rule_name,
+            already_present=already_present,
+            activation_id=activation_id,
+            created_objects=[s.name for s in call.undo if s.created_object],
+            vendor_response=call.last,
+            observed=call.observed,
+        )
+
+    def _undo_all(self, call: _Call) -> List[str]:
+        """Run the undo steps in reverse order; return what is left behind.
+
+        The steps run against the whole budget, including the part held
+        back from the forward steps. "Not found" counts as undone.
+        """
+        call.deadline = call.overall
+        left: List[str] = []
+        for step in reversed(call.undo):
+            for request in step.requests:
+                try:
+                    verdict, _, _ = self._rest(call, request)
+                except _Abort:
+                    left.append(step.name)
+                    break
+                if not verdict.ok and verdict.error_class != NOT_FOUND:
+                    left.append(step.name)
+                    break
+        call.undo.clear()
+        return left
+
+    def _log_call(self, call: _Call, result: RuleResult) -> None:
+        """Write the closing log line of a call (A.8)."""
+        fields = {
+            "event": "call",
+            "request_id": call.request_id,
+            "method": call.method,
+            "http_method": None,
+            "path": None,
+            "status": result.vendor_response.http_status,
+            "elapsed_ms": int((self._clock() - call.started) * 1000),
+            "succeeded": result.succeeded,
+            "state": result.state,
+            "error_class": result.error_class,
+        }
+        self._logger.info(json.dumps(redact(fields, call.secrets), sort_keys=True))
+
+    # ------------------------------------------------------------------
+    # Sign-in
+    # ------------------------------------------------------------------
+
+    def _session(self, ctx: Context, method: str, *, renew_only: bool) -> AuthResult:
+        """Shared body of `authenticate` and `refresh_session`."""
+        verified = [False]
+
+        def body(call: _Call) -> RuleResult:
+            if call.settings.credential_kind == "user_password":
+                refusal = self._obtain_key(call)
+                if refusal is not None:
+                    raise self._stop(refusal, "key request")
+                verified[0] = True
+            elif renew_only:
+                detail = "an API key cannot be renewed without a user and password"
+                raise _Abort(_Failure(AUTH_FAILED, False, detail))
+            return self._done(call, STATE_ABSENT)
+
+        result = self._run(ctx, method, None, body, reserve=False)
+        return AuthResult(
+            credential_kind=str(ctx.credentials.kind),
+            verified=verified[0],
+            **_outcome(result),
+        )
+
+    def _obtain_key(self, call: _Call) -> Optional[Verdict]:
+        """Request a key with user and password; None means it is stored.
+
+        The answer is never excerpted into a result, because a successful
+        one holds the key.
+        """
+        settings = call.settings
+        request = xmlapi.keygen_request(
+            settings.username or "", settings.password or ""
+        )
+        reply = call.transport.send(request, call.deadline, {})
+        verdict, answer = self._read_xml(call, reply, at_keygen=True, excerpt=False)
+        if not verdict.ok or answer is None:
+            return verdict
+        key = xmlapi.extract_key(answer)
+        if key is None or not translate.header_safe(key):
+            detail = "the key answer holds no usable key"
+            return Verdict(ok=False, error_class=VENDOR_ERROR, detail=detail)
+        call.secrets.add(key)
+        self._keys[_key_holder(settings)] = key
+        return None
+
+    def _key(self, call: _Call) -> str:
+        """Return the key for this call, obtaining one when none is held."""
+        settings = call.settings
+        if settings.api_key is not None:
+            return settings.api_key
+        holder = _key_holder(settings)
+        if holder not in self._keys:
+            refusal = self._obtain_key(call)
+            if refusal is not None:
+                raise self._stop(refusal, "key request")
+        key = self._keys[holder]
+        call.secrets.add(key)
+        return key
+
+    # ------------------------------------------------------------------
+    # One request and its answer
+    # ------------------------------------------------------------------
+
+    def _rest(self, call: _Call, request: HttpRequest) -> Tuple[Verdict, Any, Reply]:
+        """Send a REST request; renew the key once if the answer asks for it."""
+
+        def read(reply: Reply) -> Tuple[Verdict, Any]:
+            return self._read_rest(call, reply)
+
+        return self._exchange(call, request, read, {"Accept": "application/json"})
+
+    def _xml(
+        self, call: _Call, request: HttpRequest
+    ) -> Tuple[Verdict, Optional[xmlapi.XmlAnswer], Reply]:
+        """Send an XML API request; renew the key once if the answer asks."""
+
+        def read(reply: Reply) -> Tuple[Verdict, Optional[xmlapi.XmlAnswer]]:
+            return self._read_xml(call, reply)
+
+        return self._exchange(call, request, read, {})
+
+    def _exchange(
+        self,
+        call: _Call,
+        request: HttpRequest,
+        read: Callable[[Reply], Tuple[Verdict, Any]],
+        headers: Dict[str, str],
+    ) -> Tuple[Verdict, Any, Reply]:
+        """Send one request with the key; apply the renewal rule of A.4.2.
+
+        A refusal that a new key may cure is answered with one renewal and
+        one repeat per call. A second refusal stands as classified. Without
+        a user and password there is nothing to renew with, and the first
+        refusal stands.
+        """
+
+        def send() -> Reply:
+            keyed = dict(headers)
+            keyed[KEY_HEADER] = self._key(call)
+            return call.transport.send(request, call.deadline, keyed)
+
+        reply = send()
+        verdict, parsed = read(reply)
+        can_renew = call.settings.credential_kind == "user_password"
+        if verdict.stale_key and not call.renewed:
+            call.renewed = True
+            if can_renew:
+                refusal = self._obtain_key(call)
+                if refusal is not None:
+                    return refusal, None, reply
+                reply = send()
+                verdict, parsed = read(reply)
+        return verdict, parsed, reply
+
+    def _read_rest(self, call: _Call, reply: Reply) -> Tuple[Verdict, Any]:
+        """Classify a REST reply and remember it for the result."""
+        if reply.status is None:
+            verdict = classify_failure(reply.failure or "", reply.detail)
+            call.last = VendorResponse(None, None, "")
+            return verdict, None
+        try:
+            body = json.loads(reply.body.decode("utf-8"))
+        except _NOT_JSON:
+            # Not JSON, or nested so deeply that it cannot be a real answer.
+            body = None
+        verdict = classify_rest(reply.status, body)
+        self._remember(call, reply, verdict)
+        return verdict, body
+
+    def _read_xml(
+        self,
+        call: _Call,
+        reply: Reply,
+        *,
+        at_keygen: bool = False,
+        excerpt: bool = True,
+    ) -> Tuple[Verdict, Optional[xmlapi.XmlAnswer]]:
+        """Classify an XML API reply and remember it for the result.
+
+        An answer the guard refuses is classified by its HTTP status alone,
+        which makes a refused 2xx answer `VENDOR_ERROR` (section 1.5).
+        """
+        if reply.status is None:
+            verdict = classify_failure(reply.failure or "", reply.detail)
+            call.last = VendorResponse(None, None, "")
+            return verdict, None
+        answer: Optional[xmlapi.XmlAnswer]
+        try:
+            answer = xmlapi.parse_answer(reply.body)
+        except xmlapi.XmlRefusedError as refused:
+            answer = None
+            verdict = classify_xml(
+                reply.status, None, None, str(refused), at_keygen=at_keygen
+            )
+        else:
+            verdict = classify_xml(
+                reply.status,
+                answer.status,
+                answer.code,
+                answer.text,
+                at_keygen=at_keygen,
+            )
+        self._remember(call, reply, verdict, excerpt=excerpt)
+        return verdict, answer
+
+    def _remember(
+        self, call: _Call, reply: Reply, verdict: Verdict, *, excerpt: bool = True
+    ) -> None:
+        """Keep the last vendor answer, redacted and cut, for the result."""
+        text = ""
+        if excerpt:
+            raw = reply.body[:EXCERPT_CHARACTERS].decode("utf-8", errors="replace")
+            text = str(redact(raw, call.secrets))
+        call.last = VendorResponse(reply.status, verdict.vendor_code, text)
+
+    def _stop(self, verdict: Verdict, step: str) -> _Abort:
+        """Turn a failed verdict into the exception that ends the call."""
+        error_class = verdict.error_class or VENDOR_ERROR
+        detail = f"{step}: {verdict.detail}" if verdict.detail else step
+        return _Abort(_Failure(error_class, verdict.retryable, detail))
+
+    # ------------------------------------------------------------------
+    # Reads
+    # ------------------------------------------------------------------
+
+    def _read_entry(
+        self, call: _Call, request: HttpRequest, name: str
+    ) -> Optional[Dict[str, Any]]:
+        """Read one entry by name; None when the firewall has none."""
+        verdict, body, _ = self._rest(call, request)
+        if verdict.ok:
+            return translate.find_entry(body, name)
+        if verdict.error_class == NOT_FOUND:
+            return None
+        raise self._stop(verdict, request.label)
+
+    def _read_rule(self, call: _Call, name: str) -> Optional[Dict[str, Any]]:
+        """Read one rule from the candidate configuration."""
+        return self._read_entry(call, translate.read_rule(call.settings, name), name)
+
+    def _read_object(
+        self, call: _Call, kind: str, name: str
+    ) -> Optional[Dict[str, Any]]:
+        """Read one address or service object."""
+        request = translate.read_object(call.settings, kind, name)
+        return self._read_entry(call, request, name)
+
+    def _missing_objects(
+        self, call: _Call, specs: Sequence[ObjectSpec]
+    ) -> List[ObjectSpec]:
+        """Read every object of a plan; return the ones to create.
+
+        An object that exists with another value ends the call with
+        `CONFLICT` before anything is written (A.6).
+        """
+        missing: List[ObjectSpec] = []
+        for spec in specs:
+            entry = self._read_object(call, spec.kind, spec.name)
+            if entry is None:
+                missing.append(spec)
+            elif not translate.object_matches(spec, entry):
+                raise _conflict(f"object {spec.name} exists with another value")
+        return missing
+
+    def _read_running(self, call: _Call, name: str) -> Optional[RuleView]:
+        """Read one rule from the running configuration (V1.4)."""
+        request = xmlapi.running_rule_request(call.settings.vsys, name)
+        verdict, answer, _ = self._xml(call, request)
+        if answer is not None:
+            if verdict.ok:
+                return xmlapi.parse_running_rule(answer, name)
+            absent = verdict.error_class in (NOT_FOUND, VENDOR_ERROR)
+            if absent and xmlapi.running_rule_absent(answer):
+                return None
+        raise self._stop(verdict, request.label)
+
+    def _list_rules(self, call: _Call) -> List[RuleView]:
+        """Read every rule of the virtual system, or fail.
+
+        The first request is the documented list call. The answer states how
+        many entries exist in total; while fewer have arrived the module
+        asks for the rest, and anything that does not add up to the stated
+        total is an error, never a short list (A.4.8).
+        """
+        collected: List[Dict[str, Any]] = []
+        total: Optional[int] = None
+        for _ in range(MAX_LIST_PAGES):
+            if total is None:
+                request = translate.list_rules(call.settings)
+            else:
+                request = translate.list_rules(
+                    call.settings, limit=total - len(collected), offset=len(collected)
+                )
+            verdict, body, _ = self._rest(call, request)
+            if not verdict.ok:
+                raise self._stop(verdict, request.label)
+            page = translate.entries(body)
+            count, stated = translate.list_counts(body)
+            if stated is None or count != len(page) or (total or stated) != stated:
+                raise _incomplete("the list answer does not state consistent counts")
+            total = stated
+            collected.extend(page)
+            if len(collected) >= total:
+                break
+            if not page:
+                raise _incomplete("the firewall returned an empty page of the list")
+        names = [str(entry.get("@name")) for entry in collected]
+        if total is None or len(collected) != total or len(set(names)) != len(names):
+            raise _incomplete("the pages of the list do not add up to its total")
+        return [translate.rule_view(entry) for entry in collected]
+
+    def _own_commit_job(self, call: _Call) -> Optional[str]:
+        """Return the id of a running commit job of the module's account.
+
+        Without a known administrator name nothing can be attributed, and
+        the answer is None.
+        """
+        admin = call.settings.commit_admin
+        if admin is None:
+            return None
+        request = xmlapi.jobs_request()
+        verdict, answer, _ = self._xml(call, request)
+        if not verdict.ok or answer is None:
+            raise self._stop(verdict, request.label)
+        for job in xmlapi.parse_jobs(answer):
+            commit = job.job_type in assumptions.JOB_TYPES_COMMIT
+            running = classify_job(job.status, job.result) == JOB_RUNNING
+            if commit and running and job.user == admin:
+                return job.job_id
+        return None
+
+    # ------------------------------------------------------------------
+    # Writes
+    # ------------------------------------------------------------------
+
+    def _require_admin(self, call: _Call) -> None:
+        """Refuse a call that would commit without a known administrator.
+
+        The partial commit names the administrator. With an API key the
+        module cannot learn that name from the firewall, so
+        `vendor_options.commit_admin` is then required.
+        """
+        if call.settings.commit_admin is None:
+            raise ValidationFailure(
+                "vendor_options.commit_admin is required with an API key"
+            )
+
+    def _require_anchor(self, call: _Call) -> None:
+        """End the call with `NOT_FOUND` when the anchor rule is missing.
+
+        Checked before the first write, so that a missing anchor leaves
+        nothing staged.
+        """
+        anchor = call.settings.anchor
+        if anchor is not None and self._read_rule(call, anchor) is None:
+            detail = f"placement.anchor {anchor} does not exist"
+            raise _Abort(_Failure(NOT_FOUND, False, detail))
+
+    def _create(
+        self,
+        call: _Call,
+        request: HttpRequest,
+        name: str,
+        undo: _Undo,
+        reread: Callable[[], bool],
+    ) -> None:
+        """Send one create request and register its undo.
+
+        A create whose outcome nobody knows (no answer, or a 5xx) registers
+        its undo as well, because the firewall may have applied it. A create
+        answered with "already exists" after an earlier copy was sent is
+        the module's own first copy when the entry now reads back equal.
+        """
+        verdict, _, reply = self._rest(call, request)
+        if verdict.ok:
+            call.undo.append(undo)
+            return
+        unknown = reply.fate_unknown()
+        if unknown:
+            call.undo.append(undo)
+        elif verdict.error_class == CONFLICT and reread():
+            if reply.attempts > 1:
+                call.undo.append(undo)
+            return
+        raise self._stop(verdict, f"{request.label} {name}")
+
+    def _create_object(self, call: _Call, spec: ObjectSpec) -> None:
+        """Create one address or service object."""
+        settings = call.settings
+
+        def reread() -> bool:
+            entry = self._read_object(call, spec.kind, spec.name)
+            return entry is not None and translate.object_matches(spec, entry)
+
+        delete = translate.delete_object(settings, spec.kind, spec.name)
+        undo = _Undo(spec.name, (delete,), created_object=True)
+        self._create(
+            call, translate.create_object(settings, spec), spec.name, undo, reread
+        )
+
+    def _create_rule(self, call: _Call, spec: RuleSpec) -> None:
+        """Create one security rule."""
+        settings = call.settings
+
+        def reread() -> bool:
+            entry = self._read_rule(call, spec.name)
+            if entry is None:
+                return False
+            return translate.rule_matches(spec, translate.rule_view(entry))
+
+        undo = _Undo(spec.name, (translate.delete_rule(settings, spec.name),))
+        self._create(
+            call, translate.create_rule(settings, spec), spec.name, undo, reread
+        )
+
+    def _move(self, call: _Call, name: str, mode: str, anchor: Optional[str]) -> None:
+        """Move a rule to the top or directly ahead of another rule.
+
+        A refusal that says the move changes nothing is accepted only after
+        the rule order has been read and shows the rule where it belongs.
+        """
+        request = translate.move_rule(call.settings, name, mode, anchor)
+        verdict, _, _ = self._rest(call, request)
+        if verdict.ok:
+            return
+        if set(verdict.cause_codes) & set(assumptions.MOVE_NOOP_CAUSE_CODES):
+            order = [view.name for view in self._list_rules(call)]
+            if translate.placement_holds(order, name, mode, anchor):
+                return
+        raise self._stop(verdict, f"{request.label} {name}")
+
+    def _place(self, call: _Call, name: str) -> None:
+        """Move a new rule to the placement of the context (section 1.2)."""
+        settings = call.settings
+        self._move(call, name, settings.placement_mode, settings.anchor)
+
+    def _delete(self, call: _Call, request: HttpRequest, *, in_use_ok: bool) -> None:
+        """Send one delete; "not found" is success.
+
+        With `in_use_ok`, an object the firewall refuses to delete because
+        something still refers to it is left in place without an error: the
+        module deletes only what nothing uses any more.
+        """
+        verdict, _, _ = self._rest(call, request)
+        if verdict.ok or verdict.error_class == NOT_FOUND:
+            return
+        if in_use_ok and CAUSE_REFERENCE_COUNT in verdict.cause_codes:
+            return
+        raise self._stop(verdict, request.label)
+
+    def _commit(self, call: _Call) -> Optional[str]:
+        """Send the partial commit; return the job id, or None for no-op.
+
+        From the moment a commit may have been accepted the call keeps what
+        it staged: `keep_staged` stops the undo steps.
+        """
+        admin = call.settings.commit_admin or ""
+        verdict, answer, reply = self._xml(call, xmlapi.commit_request(admin))
+        if not verdict.ok or answer is None:
+            call.keep_staged = call.keep_staged or reply.fate_unknown()
+            raise self._stop(verdict, "commit")
+        if xmlapi.nothing_to_commit(answer):
+            return None
+        job = xmlapi.extract_job_id(answer)
+        call.keep_staged = True
+        if job is None:
+            detail = "the commit was accepted without a job id"
+            raise _Abort(_Failure(VENDOR_ERROR, False, detail))
+        return job
+
+    def _await_job(self, call: _Call, job: str) -> None:
+        """Read the commit job until it has finished.
+
+        Ends the call with state `activating` and the job id when the budget
+        is spent first or the job cannot be read (section 1.3), and with
+        `ACTIVATION_FAILED` when the job finished with a failure; only then
+        may the staged changes be undone again (section 1.5).
+        """
+        while True:
+            verdict, answer, _ = self._xml(call, xmlapi.job_request(job))
+            view = None if answer is None else xmlapi.parse_job(answer, job)
+            if not verdict.ok or view is None:
+                error_class = verdict.error_class or VENDOR_ERROR
+                detail = f"job {job} could not be read: {verdict.detail}"
+                raise _Abort(
+                    _Failure(
+                        error_class, verdict.retryable, detail, STATE_ACTIVATING, job
+                    )
+                )
+            outcome = classify_job(view.status, view.result)
+            if outcome == JOB_OK:
+                return
+            if outcome == JOB_FAILED:
+                call.keep_staged = False
+                failed = activation_failed(f"commit job {job} failed: {view.details}")
+                raise self._stop(failed, "activation")
+            if outcome != JOB_RUNNING:
+                detail = f"job {job} finished with an unknown result"
+                raise _Abort(_Failure(VENDOR_ERROR, False, detail, activation_id=job))
+            if call.deadline.remaining() < JOB_POLL_SECONDS + MIN_ATTEMPT_SECONDS:
+                detail = f"commit job {job} is still running"
+                raise _Abort(_Failure(TIMEOUT, True, detail, STATE_ACTIVATING, job))
+            self._sleep(JOB_POLL_SECONDS)
+
+    # ------------------------------------------------------------------
+    # Sequences shared by several methods
+    # ------------------------------------------------------------------
+
+    def _in_force(
+        self, call: _Call, present: Sequence[RuleSpec], absent: Sequence[str]
+    ) -> bool:
+        """Read the running configuration and compare it with the plan."""
+        for spec in present:
+            running = self._read_running(call, spec.name)
+            if running is None or not translate.rule_matches(spec, running):
+                return False
+        return all(self._read_running(call, name) is None for name in absent)
+
+    def _present(
+        self,
+        call: _Call,
+        present: Sequence[RuleSpec],
+        absent: Sequence[str],
+        rule_id: str,
+    ) -> RuleResult:
+        """Report a rule that was found as asked; nothing is written.
+
+        The state says what is true on the firewall: `enforced` when the
+        running configuration holds it, otherwise `activating` or `staged`.
+        """
+        if self._in_force(call, present, absent):
+            return self._done(
+                call, STATE_ENFORCED, rule_id=rule_id, already_present=True
+            )
+        job = self._own_commit_job(call)
+        state = STATE_STAGED if job is None else STATE_ACTIVATING
+        return self._done(
+            call, state, rule_id=rule_id, already_present=True, activation_id=job
+        )
+
+    def _activate(
+        self,
+        call: _Call,
+        present: Sequence[RuleSpec],
+        absent: Sequence[str],
+        rule_id: str,
+    ) -> RuleResult:
+        """Commit, wait for the job, and read the result back (A.2.6)."""
+        job = self._commit(call)
+        if job is not None:
+            self._await_job(call, job)
+        if not self._in_force(call, present, absent):
+            detail = "the running configuration does not show the committed change"
+            raise _Abort(_Failure(VENDOR_ERROR, False, detail, activation_id=job))
+        return self._done(call, STATE_ENFORCED, rule_id=rule_id, activation_id=job)
+
+    def _remove_rules(
+        self, call: _Call, names: Sequence[str], rule_id: str
+    ) -> RuleResult:
+        """Delete rules and the objects only they used; commit; confirm.
+
+        The rule content is taken from the candidate configuration or, for
+        a rule whose deletion is already staged, from the running one, so
+        that a repeated removal still finds the objects to clean up. An
+        undo is not possible for a deletion; a failed removal is finished
+        by calling the method again.
+        """
+        settings = call.settings
+        staged: List[str] = []
+        views: List[RuleView] = []
+        for name in names:
+            entry = self._read_rule(call, name)
+            if entry is not None:
+                staged.append(name)
+                views.append(translate.rule_view(entry))
+                continue
+            running = self._read_running(call, name)
+            if running is not None:
+                views.append(running)
+        if not views:
+            return self._done(call, STATE_ABSENT, rule_id=rule_id)
+        others = [view for view in self._list_rules(call) if view.name not in names]
+        addresses = [n for view in views for n in view.sources + view.destinations]
+        services = [n for view in views for n in view.services]
+        prefix = settings.prefix
+        for name in staged:
+            self._delete(call, translate.delete_rule(settings, name), in_use_ok=False)
+        for kind, used in ((KIND_ADDRESS, addresses), (KIND_SERVICE, services)):
+            for name in translate.unreferenced(used, others, prefix, kind):
+                request = translate.delete_object(settings, kind, name)
+                self._delete(call, request, in_use_ok=True)
+        job = self._commit(call)
+        if job is not None:
+            self._await_job(call, job)
+        if not self._in_force(call, [], names):
+            detail = "the rule is still in the running configuration"
+            raise _Abort(_Failure(VENDOR_ERROR, False, detail, activation_id=job))
+        return self._done(call, STATE_ABSENT, rule_id=rule_id, activation_id=job)
+
+    def _apply_provider(self, call: _Call, plan: translate.ProviderPlan) -> RuleResult:
+        """Bring the two rules of a provider block to the planned content."""
+        rule_id = translate.provider_rule_id(plan.deny.name, plan.pass_rule_name)
+        deny_entry = self._read_rule(call, plan.deny.name)
+        pass_entry = self._read_rule(call, plan.pass_rule_name)
+        missing = self._missing_objects(call, plan.shared_objects + plan.exempt_objects)
+        if deny_entry is not None:
+            view = translate.rule_view(deny_entry)
+            call.observed = translate.observed_rule(view)
+            if not translate.rule_matches(plan.deny, view):
+                raise _conflict(f"rule {plan.deny.name} exists with other content")
+        pass_view: Optional[RuleView] = None
+        if pass_entry is not None:
+            pass_view = translate.rule_view(pass_entry)
+            # Only the sources of the pass rule may differ from the plan.
+            expected = RuleSpec(
+                name=plan.pass_rule_name,
+                sources=pass_view.sources,
+                destinations=plan.deny.destinations,
+                services=plan.deny.services,
+                action=assumptions.RULE_ACTION_ALLOW,
+                description="",
+            )
+            if not translate.rule_matches(expected, pass_view):
+                raise _conflict(f"rule {plan.pass_rule_name} exists with other content")
+        if deny_entry is None:
+            self._require_anchor(call)
+        before = len(call.undo)
+        for spec in missing:
+            self._create_object(call, spec)
+        if deny_entry is None:
+            self._create_rule(call, plan.deny)
+            self._place(call, plan.deny.name)
+        dropped = self._settle_pass_rule(call, plan, pass_entry, pass_view)
+        self._drop_unused_addresses(call, dropped)
+        present = [plan.deny] + ([plan.allow] if plan.allow is not None else [])
+        absent = [] if plan.allow is not None else [plan.pass_rule_name]
+        if len(call.undo) == before:
+            return self._present(call, present, absent, rule_id)
+        if not plan.activate:
+            return self._done(call, STATE_STAGED, rule_id=rule_id)
+        return self._activate(call, present, absent, rule_id)
+
+    def _settle_pass_rule(
+        self,
+        call: _Call,
+        plan: translate.ProviderPlan,
+        entry: Optional[Mapping[str, Any]],
+        view: Optional[RuleView],
+    ) -> List[str]:
+        """Create, change or delete the pass rule; return sources it lost.
+
+        A changed exempt list is one `PUT` of the pass rule; its undo puts
+        the rule back exactly as it was read.
+        """
+        settings = call.settings
+        name = plan.pass_rule_name
+        resource = translate.RULE_RESOURCE
+        if plan.allow is not None and (entry is None or view is None):
+            self._create_rule(call, plan.allow)
+            self._move(call, name, "before", plan.deny.name)
+            return []
+        if entry is None or view is None:
+            return []
+        if plan.allow is not None:
+            if set(view.sources) == set(plan.allow.sources):
+                return []
+            request = translate.replace_rule(settings, plan.allow)
+            verdict, _, _ = self._rest(call, request)
+            if not verdict.ok:
+                raise self._stop(verdict, f"{request.label} {name}")
+            restore = translate.restore_entry(settings, resource, "PUT", entry)
+            call.undo.append(_Undo(name, (restore,)))
+            return [s for s in view.sources if s not in plan.allow.sources]
+        self._delete(call, translate.delete_rule(settings, name), in_use_ok=False)
+        restore = translate.restore_entry(settings, resource, "POST", entry)
+        ahead = translate.move_rule(settings, name, "before", plan.deny.name)
+        call.undo.append(_Undo(name, (restore, ahead)))
+        return list(view.sources)
+
+    def _drop_unused_addresses(self, call: _Call, names: Sequence[str]) -> None:
+        """Delete address objects a changed pass rule no longer uses.
+
+        No object of the module outlives the last rule that uses it (A.2.8).
+        Each object is read first, so that its undo can re-create it.
+        """
+        if not names:
+            return
+        settings = call.settings
+        others = self._list_rules(call)
+        unused = translate.unreferenced(names, others, settings.prefix, KIND_ADDRESS)
+        for name in unused:
+            entry = self._read_object(call, KIND_ADDRESS, name)
+            if entry is None:
+                continue
+            request = translate.delete_object(settings, KIND_ADDRESS, name)
+            verdict, _, _ = self._rest(call, request)
+            if verdict.ok:
+                restore = translate.restore_entry(
+                    settings, translate.ADDRESS_RESOURCE, "POST", entry
+                )
+                call.undo.append(_Undo(name, (restore,)))
+            elif CAUSE_REFERENCE_COUNT not in verdict.cause_codes:
+                raise self._stop(verdict, f"{request.label} {name}")
+
+
+def _outcome(result: RuleResult) -> Dict[str, Any]:
+    """Return the fields every kind of result shares with a `RuleResult`."""
+    return {
+        "request_id": result.request_id,
+        "succeeded": result.succeeded,
+        "retryable": result.retryable,
+        "error_class": result.error_class,
+        "error_detail": result.error_detail,
+        "vendor_response": result.vendor_response,
+    }
+
+
+def _key_holder(settings: Settings) -> Tuple[str, str, str]:
+    """Return what a held key belongs to: firewall, user and password.
+
+    The password is part of it so that a context with another password for
+    the same user never rides on a key that someone else's password obtained.
+    """
+    return (settings.base_url, settings.username or "", settings.password or "")
+
+
+def _context_request_id(ctx: Context) -> Optional[str]:
+    """Return the request id of the context when it is usable."""
+    return translate.peek_request_id({"request_id": ctx.request_id})
+
+
+def _refused(request_id: str, detail: str) -> RuleResult:
+    """Build the result of a context that was refused before any request."""
+    return RuleResult(
+        request_id=request_id,
+        succeeded=False,
+        state=STATE_FAILED,
+        error_class=VALIDATION,
+        error_detail=detail,
+    )
+
+
+def _conflict(detail: str) -> _Abort:
+    """Build the end of a call that met different content under a name."""
+    return _Abort(_Failure(CONFLICT, False, detail))
+
+
+def _incomplete(detail: str) -> _Abort:
+    """Build the end of a call whose rule list could not be completed."""
+    return _Abort(_Failure(VENDOR_ERROR, False, detail))

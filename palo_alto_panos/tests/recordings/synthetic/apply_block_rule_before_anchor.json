@@ -1,0 +1,491 @@
+{
+  "header": {
+    "marker": "SYNTHETIC",
+    "depends_on": [
+      "V1.1",
+      "V1.2",
+      "V1.3",
+      "V1.7"
+    ],
+    "scenario": "placement before an existing anchor rule, activate false",
+    "origin": "Written by hand from the vendor's published examples and from the assumptions of the module. No firewall sent or received any part of this file. Secrets are replaced by the fixed marker."
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/restapi/v11.1/Policies/SecurityRules",
+        "query": [
+          [
+            "location",
+            "vsys"
+          ],
+          [
+            "vsys",
+            "vsys1"
+          ],
+          [
+            "name",
+            "EP-10-0-1-10-t1-a1b2c3d4"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 404,
+        "json": {
+          "code": 5,
+          "message": "Object Not Present",
+          "details": [
+            {
+              "@type": "CauseInfo",
+              "causes": [
+                {
+                  "code": 7,
+                  "module": "panui_mgmt",
+                  "description": "Object Not Present"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/restapi/v11.1/Objects/Addresses",
+        "query": [
+          [
+            "location",
+            "vsys"
+          ],
+          [
+            "vsys",
+            "vsys1"
+          ],
+          [
+            "name",
+            "EP-src-10-0-1-10"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 404,
+        "json": {
+          "code": 5,
+          "message": "Object Not Present",
+          "details": [
+            {
+              "@type": "CauseInfo",
+              "causes": [
+                {
+                  "code": 7,
+                  "module": "panui_mgmt",
+                  "description": "Object Not Present"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/restapi/v11.1/Objects/Addresses",
+        "query": [
+          [
+            "location",
+            "vsys"
+          ],
+          [
+            "vsys",
+            "vsys1"
+          ],
+          [
+            "name",
+            "EP-dst-blocked-a-lab-example"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 404,
+        "json": {
+          "code": 5,
+          "message": "Object Not Present",
+          "details": [
+            {
+              "@type": "CauseInfo",
+              "causes": [
+                {
+                  "code": 7,
+                  "module": "panui_mgmt",
+                  "description": "Object Not Present"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/restapi/v11.1/Objects/Services",
+        "query": [
+          [
+            "location",
+            "vsys"
+          ],
+          [
+            "vsys",
+            "vsys1"
+          ],
+          [
+            "name",
+            "EP-svc-tcp-443"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 404,
+        "json": {
+          "code": 5,
+          "message": "Object Not Present",
+          "details": [
+            {
+              "@type": "CauseInfo",
+              "causes": [
+                {
+                  "code": 7,
+                  "module": "panui_mgmt",
+                  "description": "Object Not Present"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/restapi/v11.1/Policies/SecurityRules",
+        "query": [
+          [
+            "location",
+            "vsys"
+          ],
+          [
+            "vsys",
+            "vsys1"
+          ],
+          [
+            "name",
+            "customer-allow-web"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "@status": "success",
+          "@code": "19",
+          "result": {
+            "@count": "1",
+            "@total-count": "1",
+            "entry": [
+              {
+                "@location": "vsys",
+                "@vsys": "vsys1",
+                "@name": "customer-allow-web",
+                "action": "allow"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/restapi/v11.1/Objects/Addresses",
+        "query": [
+          [
+            "location",
+            "vsys"
+          ],
+          [
+            "vsys",
+            "vsys1"
+          ],
+          [
+            "name",
+            "EP-src-10-0-1-10"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***",
+          "Content-Type": "application/json"
+        },
+        "json": {
+          "entry": [
+            {
+              "@location": "vsys",
+              "@vsys": "vsys1",
+              "@name": "EP-src-10-0-1-10",
+              "ip-netmask": "10.0.1.10/32",
+              "description": "EP managed"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "@status": "success",
+          "@code": "20",
+          "msg": "command succeeded"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/restapi/v11.1/Objects/Addresses",
+        "query": [
+          [
+            "location",
+            "vsys"
+          ],
+          [
+            "vsys",
+            "vsys1"
+          ],
+          [
+            "name",
+            "EP-dst-blocked-a-lab-example"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***",
+          "Content-Type": "application/json"
+        },
+        "json": {
+          "entry": [
+            {
+              "@location": "vsys",
+              "@vsys": "vsys1",
+              "@name": "EP-dst-blocked-a-lab-example",
+              "fqdn": "blocked-a.lab.example",
+              "description": "EP managed"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "@status": "success",
+          "@code": "20",
+          "msg": "command succeeded"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/restapi/v11.1/Objects/Services",
+        "query": [
+          [
+            "location",
+            "vsys"
+          ],
+          [
+            "vsys",
+            "vsys1"
+          ],
+          [
+            "name",
+            "EP-svc-tcp-443"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***",
+          "Content-Type": "application/json"
+        },
+        "json": {
+          "entry": [
+            {
+              "@location": "vsys",
+              "@vsys": "vsys1",
+              "@name": "EP-svc-tcp-443",
+              "protocol": {
+                "tcp": {
+                  "port": "443"
+                }
+              },
+              "description": "EP managed"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "@status": "success",
+          "@code": "20",
+          "msg": "command succeeded"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/restapi/v11.1/Policies/SecurityRules",
+        "query": [
+          [
+            "location",
+            "vsys"
+          ],
+          [
+            "vsys",
+            "vsys1"
+          ],
+          [
+            "name",
+            "EP-10-0-1-10-t1-a1b2c3d4"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***",
+          "Content-Type": "application/json"
+        },
+        "json": {
+          "entry": [
+            {
+              "@location": "vsys",
+              "@vsys": "vsys1",
+              "@name": "EP-10-0-1-10-t1-a1b2c3d4",
+              "from": {
+                "member": [
+                  "any"
+                ]
+              },
+              "to": {
+                "member": [
+                  "any"
+                ]
+              },
+              "source": {
+                "member": [
+                  "EP-src-10-0-1-10"
+                ]
+              },
+              "destination": {
+                "member": [
+                  "EP-dst-blocked-a-lab-example"
+                ]
+              },
+              "source-user": {
+                "member": [
+                  "any"
+                ]
+              },
+              "category": {
+                "member": [
+                  "any"
+                ]
+              },
+              "application": {
+                "member": [
+                  "any"
+                ]
+              },
+              "service": {
+                "member": [
+                  "EP-svc-tcp-443"
+                ]
+              },
+              "source-hip": {
+                "member": [
+                  "any"
+                ]
+              },
+              "destination-hip": {
+                "member": [
+                  "any"
+                ]
+              },
+              "action": "drop",
+              "log-end": "yes",
+              "description": "ticket=1234"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "@status": "success",
+          "@code": "20",
+          "msg": "command succeeded"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/restapi/v11.1/Policies/SecurityRules:move",
+        "query": [
+          [
+            "location",
+            "vsys"
+          ],
+          [
+            "vsys",
+            "vsys1"
+          ],
+          [
+            "name",
+            "EP-10-0-1-10-t1-a1b2c3d4"
+          ],
+          [
+            "where",
+            "before"
+          ],
+          [
+            "dst",
+            "customer-allow-web"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "@status": "success",
+          "@code": "20",
+          "msg": "command succeeded"
+        }
+      }
+    }
+  ]
+}

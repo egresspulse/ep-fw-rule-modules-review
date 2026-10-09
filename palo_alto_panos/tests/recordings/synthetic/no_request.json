@@ -1,0 +1,9 @@
+{
+  "header": {
+    "marker": "SYNTHETIC",
+    "depends_on": [],
+    "scenario": "a call that must not send any request",
+    "origin": "Written by hand from the vendor's published examples and from the assumptions of the module. No firewall sent or received any part of this file. Secrets are replaced by the fixed marker."
+  },
+  "exchanges": []
+}
