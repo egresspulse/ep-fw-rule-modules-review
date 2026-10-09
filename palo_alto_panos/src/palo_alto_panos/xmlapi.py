@@ -1,0 +1,285 @@
+"""The XML API side of the module: key, commit, job and read requests.
+
+PAN-OS answers these requests in XML. An answer is parsed with
+`xml.etree.ElementTree` only after `parse_answer` has refused every answer
+that holds a document type declaration or an entity declaration (Part 1,
+section 1.5): without a document type there is no entity to expand and no
+external resource to fetch, which are the ways an XML answer can harm its
+reader.
+
+Requests are returned as data (`HttpRequest`); nothing here touches the
+network. The API key travels in a header added by the adapter and is never
+part of a URL.
+"""
+
+from __future__ import annotations
+
+import html
+import re
+
+# False positive: parse_answer refuses every DOCTYPE and ENTITY declaration
+# before this parser sees an answer, and the statement of work forbids a
+# third-party parser (A.3, Part 1 section 1.5).
+# nosemgrep: python.lang.security.use-defused-xml.use-defused-xml
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from typing import Dict, List, Optional
+
+from . import assumptions
+from .transport import HttpRequest, Pairs
+from .translate import RuleView
+
+API_PATH = "/api/"
+
+# The vendor's documented answer of a commit that finds nothing to do.
+_NOTHING_TO_COMMIT = "no changes to commit"
+
+# Declarations that make an answer unacceptable. XML keywords are upper
+# case; matching without regard to case refuses a little more than needed.
+_FORBIDDEN_DECLARATION = re.compile(r"<!\s*(DOCTYPE|ENTITY)", re.IGNORECASE)
+
+# An answer much larger than any the module asks for is refused unparsed.
+MAX_XML_BYTES = 8 * 1024 * 1024
+
+
+class XmlRefusedError(ValueError):
+    """An XML answer was refused before or during parsing."""
+
+
+@dataclass(frozen=True)
+class XmlAnswer:
+    """A parsed XML API answer.
+
+    `text` joins the text of every `msg` and `line` element, which is where
+    PAN-OS puts what it has to say about an error.
+    """
+
+    status: Optional[str]
+    code: Optional[str]
+    text: str
+    root: ET.Element
+
+
+@dataclass(frozen=True)
+class JobView:
+    """One job of the firewall's job list, as far as the module reads it."""
+
+    job_id: str
+    status: Optional[str]
+    result: Optional[str]
+    user: Optional[str]
+    job_type: Optional[str]
+    details: str
+
+
+def parse_answer(body: bytes) -> XmlAnswer:
+    """Parse an XML API answer after the guard has accepted it.
+
+    Raises:
+        XmlRefusedError: the answer is too large, is not UTF-8, declares a
+            document type or an entity, is not well-formed, or its root is
+            not a `response` element.
+    """
+    if len(body) > MAX_XML_BYTES:
+        raise XmlRefusedError("the XML answer is larger than the module accepts")
+    try:
+        # Decoding first means the guard below reads the same characters the
+        # parser will read; an answer in another encoding cannot hide a
+        # declaration from it.
+        text = body.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise XmlRefusedError("the XML answer is not UTF-8") from error
+    if _FORBIDDEN_DECLARATION.search(text):
+        raise XmlRefusedError("the XML answer holds a DOCTYPE or ENTITY declaration")
+    try:
+        # False positive: the guard above has refused every declaration.
+        root = ET.fromstring(text)  # nosec B314
+    except ET.ParseError as error:
+        raise XmlRefusedError("the XML answer is not well-formed") from error
+    if root.tag != "response":
+        raise XmlRefusedError("the XML answer is not a response element")
+    parts: List[str] = []
+    for element in root.iter():
+        if element.tag in ("msg", "line") and element.text and element.text.strip():
+            parts.append(element.text.strip())
+    return XmlAnswer(
+        status=root.get("status"),
+        code=root.get("code"),
+        text="; ".join(parts),
+        root=root,
+    )
+
+
+def _xml_text(value: str) -> str:
+    """Escape a value for use as the text of an XML element."""
+    return html.escape(value, quote=False)
+
+
+def _post(query: Pairs, label: str, *, retry_ambiguous: bool = True) -> HttpRequest:
+    """Build a POST to the XML API with its parameters in the query."""
+    return HttpRequest(
+        "POST", API_PATH, query=query, retry_ambiguous=retry_ambiguous, label=label
+    )
+
+
+def keygen_request(user: str, password: str) -> HttpRequest:
+    """Build the key request. User and password travel in the form body."""
+    return HttpRequest(
+        "POST",
+        API_PATH,
+        query=(("type", "keygen"),),
+        form=(("user", user), ("password", password)),
+        label="keygen",
+    )
+
+
+def commit_request(admin: str) -> HttpRequest:
+    """Build the partial commit limited to one administrator.
+
+    This is the only commit the module can express: there is no function
+    that builds a full commit or a forced commit. The request is not
+    repeated when its first copy may have arrived, because a second copy
+    could start a second job.
+    """
+    cmd = (
+        "<commit><partial><admin><member>"
+        f"{_xml_text(admin)}"
+        "</member></admin></partial></commit>"
+    )
+    query = (("type", "commit"), ("action", "partial"), ("cmd", cmd))
+    return _post(query, "commit", retry_ambiguous=False)
+
+
+def job_request(job_id: str) -> HttpRequest:
+    """Build the status request of one job."""
+    cmd = f"<show><jobs><id>{_xml_text(job_id)}</id></jobs></show>"
+    return _post((("type", "op"), ("cmd", cmd)), "job status")
+
+
+def jobs_request() -> HttpRequest:
+    """Build the request that lists the firewall's jobs (assumed, V1.6)."""
+    return _post((("type", "op"), ("cmd", assumptions.JOBS_ALL_CMD)), "job list")
+
+
+def system_info_request() -> HttpRequest:
+    """Build the system information request (assumed, V1.11)."""
+    query = (("type", "op"), ("cmd", assumptions.SYSTEM_INFO_CMD))
+    return _post(query, "system information")
+
+
+def running_rule_request(vsys: str, rule_name: str) -> HttpRequest:
+    """Build the read of one rule from the running configuration (V1.4)."""
+    return _post(assumptions.running_rule_query(vsys, rule_name), "read running rule")
+
+
+def extract_key(answer: XmlAnswer) -> Optional[str]:
+    """Return the API key of a key answer, or None when it holds none."""
+    return _child_text(answer.root, "./result/key")
+
+
+def extract_job_id(answer: XmlAnswer) -> Optional[str]:
+    """Return the job id of a commit answer, or None when it holds none."""
+    return _child_text(answer.root, "./result/job")
+
+
+def nothing_to_commit(answer: XmlAnswer) -> bool:
+    """Tell whether a commit answer says there was nothing to commit."""
+    return answer.status == "success" and _NOTHING_TO_COMMIT in answer.text.lower()
+
+
+def _child_text(element: ET.Element, path: str) -> Optional[str]:
+    """Return the stripped text of the first match, or None."""
+    found = element.find(path)
+    if found is None or found.text is None:
+        return None
+    text = found.text.strip()
+    return text or None
+
+
+def _job_view(job: ET.Element) -> Optional[JobView]:
+    """Read one `job` element; None when it has no id."""
+    job_id = _child_text(job, "id")
+    if job_id is None:
+        return None
+    details = " ".join(
+        line.text.strip()
+        for line in job.iter("line")
+        if line.text and line.text.strip()
+    )
+    return JobView(
+        job_id=job_id,
+        status=_child_text(job, "status"),
+        result=_child_text(job, "result"),
+        user=_child_text(job, "user"),
+        job_type=_child_text(job, "type"),
+        details=details,
+    )
+
+
+def parse_jobs(answer: XmlAnswer) -> List[JobView]:
+    """Return every job an answer holds, a single job or a list."""
+    views = []
+    for job in answer.root.iter("job"):
+        view = _job_view(job)
+        if view is not None:
+            views.append(view)
+    return views
+
+
+def parse_job(answer: XmlAnswer, job_id: str) -> Optional[JobView]:
+    """Return the job with the given id, or None when the answer lacks it."""
+    for view in parse_jobs(answer):
+        if view.job_id == job_id:
+            return view
+    return None
+
+
+def parse_system_info(answer: XmlAnswer) -> Dict[str, Optional[str]]:
+    """Return model, serial and software version of a system answer (V1.11)."""
+    system = answer.root.find(assumptions.SYSTEM_INFO_PATH)
+    if system is None:
+        return {"model": None, "serial": None, "software_version": None}
+    return {
+        "model": _child_text(system, assumptions.SYSTEM_INFO_MODEL),
+        "serial": _child_text(system, assumptions.SYSTEM_INFO_SERIAL),
+        "software_version": _child_text(system, assumptions.SYSTEM_INFO_VERSION),
+    }
+
+
+def running_rule_absent(answer: XmlAnswer) -> bool:
+    """Tell whether an error answer means "no such rule is in force" (V1.4)."""
+    if answer.code in assumptions.RUNNING_ABSENT_CODES:
+        return True
+    lowered = answer.text.lower()
+    return any(mark in lowered for mark in assumptions.RUNNING_ABSENT_TEXT_MARKERS)
+
+
+def _members(entry: ET.Element, tag: str) -> List[str]:
+    """Return the member names under one child of a rule entry."""
+    return [
+        member.text.strip()
+        for member in entry.findall(f"./{tag}/{assumptions.RUNNING_MEMBER_TAG}")
+        if member.text and member.text.strip()
+    ]
+
+
+def parse_running_rule(answer: XmlAnswer, rule_name: str) -> Optional[RuleView]:
+    """Return the named rule of a running-configuration answer, if present."""
+    for entry in answer.root.iter(assumptions.RUNNING_ENTRY_TAG):
+        if entry.get("name") != rule_name:
+            continue
+        negated = any(
+            _child_text(entry, key) == assumptions.RULE_NEGATE_ON
+            for key in assumptions.RULE_NEGATE_KEYS
+        )
+        disabled = _child_text(entry, assumptions.RULE_DISABLED_KEY)
+        return RuleView(
+            name=rule_name,
+            sources=tuple(_members(entry, assumptions.RUNNING_SOURCE_TAG)),
+            destinations=tuple(_members(entry, assumptions.RUNNING_DESTINATION_TAG)),
+            services=tuple(_members(entry, assumptions.RUNNING_SERVICE_TAG)),
+            action=_child_text(entry, assumptions.RULE_ACTION_KEY) or "",
+            enabled=disabled != assumptions.RULE_DISABLED_ON,
+            negated=negated,
+        )
+    return None

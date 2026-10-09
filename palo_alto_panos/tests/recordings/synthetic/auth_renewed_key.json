@@ -1,0 +1,126 @@
+{
+  "header": {
+    "marker": "SYNTHETIC",
+    "depends_on": [
+      "V1.1",
+      "V1.4",
+      "V1.7"
+    ],
+    "scenario": "user and password: the key is refused, renewed once, then accepted",
+    "origin": "Written by hand from the vendor's published examples and from the assumptions of the module. No firewall sent or received any part of this file. Secrets are replaced by the fixed marker."
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/",
+        "query": [
+          [
+            "type",
+            "keygen"
+          ]
+        ],
+        "headers": {
+          "Content-Type": "application/x-www-form-urlencoded"
+        },
+        "form": [
+          [
+            "user",
+            "ep-firewall-svc"
+          ],
+          [
+            "password",
+            "***REDACTED***"
+          ]
+        ]
+      },
+      "response": {
+        "status": 200,
+        "text": "<response status=\"success\"><result><key>***REDACTED***</key></result></response>"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/",
+        "query": [
+          [
+            "type",
+            "config"
+          ],
+          [
+            "action",
+            "show"
+          ],
+          [
+            "xpath",
+            "/config/devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules/entry[@name='EP-10-0-1-10-t1-a1b2c3d4']"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 403,
+        "text": "<response status=\"error\" code=\"403\"><result><msg>Invalid Credential</msg></result></response>"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/",
+        "query": [
+          [
+            "type",
+            "keygen"
+          ]
+        ],
+        "headers": {
+          "Content-Type": "application/x-www-form-urlencoded"
+        },
+        "form": [
+          [
+            "user",
+            "ep-firewall-svc"
+          ],
+          [
+            "password",
+            "***REDACTED***"
+          ]
+        ]
+      },
+      "response": {
+        "status": 200,
+        "text": "<response status=\"success\"><result><key>***REDACTED***</key></result></response>"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/",
+        "query": [
+          [
+            "type",
+            "config"
+          ],
+          [
+            "action",
+            "show"
+          ],
+          [
+            "xpath",
+            "/config/devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules/entry[@name='EP-10-0-1-10-t1-a1b2c3d4']"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "text": "<response status=\"success\" code=\"19\"><result><entry name=\"EP-10-0-1-10-t1-a1b2c3d4\"><to><member>any</member></to><from><member>any</member></from><source><member>EP-src-10-0-1-10</member></source><destination><member>EP-dst-blocked-a-lab-example</member></destination><service><member>EP-svc-tcp-443</member></service><application><member>any</member></application><action>drop</action><log-end>yes</log-end><description>ticket=1234</description></entry></result></response>"
+      }
+    }
+  ]
+}

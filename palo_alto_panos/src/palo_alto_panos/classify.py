@@ -1,0 +1,327 @@
+"""Pure functions that turn a vendor answer into an error class.
+
+The table of Part 1, section 1.5 of the statement of work is implemented
+here and nowhere else. The functions take plain values (an HTTP status, a
+parsed JSON body, the attributes of an XML answer) and return a `Verdict`;
+they perform no input or output.
+
+Rules that the table leaves open, and how they are settled:
+
+* The REST error code in the body decides. The code of a cause is read only
+  when its module is `panui_mgmt`, because the vendor states that only then
+  the code belongs to the documented error table; the vendor's own example
+  of a missing query parameter carries cause code 7 from another module and
+  is a bad request, not a missing object.
+* A cause from `panui_mgmt` refines the generic bad request (code 3) only:
+  7 or 13 make it `NOT_FOUND`, 8 makes it `CONFLICT`.
+* An answer without any code falls back to the HTTP status. A bare 404 is
+  `VENDOR_ERROR`, never `NOT_FOUND`: a wrong path must not look like an
+  absent rule.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Any, List, Optional, Tuple
+
+from . import assumptions
+from .contract import (
+    ACTIVATION_FAILED,
+    AUTH_FAILED,
+    CONFLICT,
+    LOCKED,
+    NOT_FOUND,
+    PERMISSION_DENIED,
+    QUOTA_EXCEEDED,
+    RATE_LIMITED,
+    TIMEOUT,
+    TLS,
+    UNREACHABLE,
+    VALIDATION,
+    VENDOR_ERROR,
+    is_retryable,
+)
+
+_CODE = re.compile(r"^[0-9]{1,9}$")
+
+# The module whose cause codes follow the vendor's documented error table.
+MGMT_MODULE = "panui_mgmt"
+
+# Documented in the vendor's error table: "Reference count not zero".
+CAUSE_REFERENCE_COUNT = 10
+
+# REST error codes of the vendor's table, as section 1.5 maps them.
+_REST_CODE_CLASS = {
+    2: VENDOR_ERROR,
+    3: VALIDATION,
+    4: TIMEOUT,
+    5: NOT_FOUND,
+    6: CONFLICT,
+    7: PERMISSION_DENIED,
+    8: QUOTA_EXCEEDED,
+    10: LOCKED,
+    13: VENDOR_ERROR,
+    14: VENDOR_ERROR,
+    15: VENDOR_ERROR,
+    16: AUTH_FAILED,
+}
+
+# Module-level (and XML API) codes, as section 1.5 maps them.
+_CAUSE_CODE_CLASS = {
+    7: NOT_FOUND,
+    8: CONFLICT,
+    12: VALIDATION,
+    13: NOT_FOUND,
+    16: AUTH_FAILED,
+    17: VALIDATION,
+    18: VALIDATION,
+    22: AUTH_FAILED,
+}
+
+# Kinds of transport failure, as transport.py names them.
+FAILURE_TIMEOUT = "timeout"
+FAILURE_DEADLINE = "deadline"
+FAILURE_UNREACHABLE = "unreachable"
+FAILURE_TLS = "tls"
+
+_FAILURE_CLASS = {
+    FAILURE_TIMEOUT: TIMEOUT,
+    FAILURE_DEADLINE: TIMEOUT,
+    FAILURE_UNREACHABLE: UNREACHABLE,
+    FAILURE_TLS: TLS,
+}
+
+# Outcomes of a commit job.
+JOB_RUNNING = "running"
+JOB_OK = "ok"
+JOB_FAILED = "failed"
+JOB_UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """What one vendor answer means.
+
+    `stale_key` marks an answer that a renewed key may cure, so that the
+    adapter renews once and repeats the request once (A.4.2). `cause_codes`
+    are the `panui_mgmt` cause codes of a REST error, kept for the two
+    callers that need one of them (a move that changes nothing, a delete of
+    an object still in use).
+    """
+
+    ok: bool
+    error_class: Optional[str] = None
+    retryable: bool = False
+    vendor_code: Optional[str] = None
+    detail: str = ""
+    stale_key: bool = False
+    cause_codes: Tuple[int, ...] = ()
+
+
+def _failed(
+    error_class: str,
+    http_status: Optional[int],
+    vendor_code: Optional[str],
+    detail: str,
+    *,
+    stale_key: bool = False,
+    cause_codes: Tuple[int, ...] = (),
+) -> Verdict:
+    """Build a failed verdict with the `retryable` value of A.7."""
+    return Verdict(
+        ok=False,
+        error_class=error_class,
+        retryable=is_retryable(error_class, http_status),
+        vendor_code=vendor_code,
+        detail=detail,
+        stale_key=stale_key,
+        cause_codes=cause_codes,
+    )
+
+
+def _as_int(value: Any) -> Optional[int]:
+    """Return an integer code from a JSON number or a numeric string."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    # A vendor code is a few ASCII digits. Anything longer or stranger is not
+    # converted, so that a hostile answer cannot make the conversion fail.
+    if isinstance(value, str) and _CODE.match(value.strip()):
+        return int(value.strip())
+    return None
+
+
+def is_lock_text(text: str) -> bool:
+    """Tell whether a vendor message speaks of a lock held by someone (V1.5)."""
+    lowered = text.lower()
+    return any(marker in lowered for marker in assumptions.LOCK_TEXT_MARKERS)
+
+
+def classify_failure(kind: str, detail: str) -> Verdict:
+    """Classify a request that produced no HTTP answer."""
+    error_class = _FAILURE_CLASS.get(kind, UNREACHABLE)
+    return _failed(error_class, None, None, detail)
+
+
+def _classify_status(http_status: int, detail: str) -> Verdict:
+    """Classify an answer that carries no vendor code, by HTTP status alone."""
+    if http_status == 401:
+        return _failed(AUTH_FAILED, http_status, None, detail, stale_key=True)
+    if http_status == 403:
+        return _failed(PERMISSION_DENIED, http_status, None, detail)
+    if http_status == assumptions.HTTP_STATUS_RATE_LIMITED:
+        return _failed(RATE_LIMITED, http_status, None, detail)
+    return _failed(VENDOR_ERROR, http_status, None, detail)
+
+
+def _rest_causes(body: Any) -> Tuple[List[int], List[str]]:
+    """Return the `panui_mgmt` cause codes and all cause texts of an error."""
+    codes: List[int] = []
+    texts: List[str] = []
+    details = body.get("details")
+    if not isinstance(details, list):
+        return codes, texts
+    for detail in details:
+        causes = detail.get("causes") if isinstance(detail, dict) else None
+        if not isinstance(causes, list):
+            continue
+        for cause in causes:
+            if not isinstance(cause, dict):
+                continue
+            description = cause.get("description")
+            if isinstance(description, str):
+                texts.append(description)
+            code = _as_int(cause.get("code"))
+            if code is not None and cause.get("module") == MGMT_MODULE:
+                codes.append(code)
+    return codes, texts
+
+
+def _rest_error_class(code: int, cause_codes: List[int], text: str) -> str:
+    """Apply the table of section 1.5 to one REST error."""
+    if code == 16:
+        return AUTH_FAILED
+    if is_lock_text(text):
+        return LOCKED
+    if code == 3:
+        # The generic bad request is refined by a cause that names a missing
+        # or a duplicate object; every other cause leaves it VALIDATION.
+        for cause in cause_codes:
+            if _CAUSE_CODE_CLASS.get(cause) in (NOT_FOUND, CONFLICT):
+                return _CAUSE_CODE_CLASS[cause]
+        return VALIDATION
+    if code in _REST_CODE_CLASS:
+        return _REST_CODE_CLASS[code]
+    # A REST code the table does not name: a documented cause may still say
+    # what happened; otherwise it is "any other answer".
+    for cause in cause_codes:
+        if cause in _CAUSE_CODE_CLASS:
+            return _CAUSE_CODE_CLASS[cause]
+    return VENDOR_ERROR
+
+
+def classify_rest(http_status: int, body: Any) -> Verdict:
+    """Classify one answer of the REST API.
+
+    Parameters:
+        http_status: the HTTP status of the answer.
+        body: the parsed JSON body, or None when the body was not JSON.
+
+    Returns:
+        A successful verdict only for a 2xx answer whose body says
+        "success"; an unrecognised answer is `VENDOR_ERROR`.
+    """
+    if not isinstance(body, dict):
+        return _classify_status(http_status, f"HTTP {http_status} without JSON")
+    code = _as_int(body.get("code"))
+    if code is None:
+        success = str(body.get("@status", "")).lower() == "success"
+        if success and 200 <= http_status < 300:
+            vendor_code = body.get("@code")
+            return Verdict(ok=True, vendor_code=_text_or_none(vendor_code))
+        return _classify_status(
+            http_status, f"HTTP {http_status} with an unrecognised body"
+        )
+    cause_codes, cause_texts = _rest_causes(body)
+    message = body.get("message")
+    texts = ([message] if isinstance(message, str) else []) + cause_texts
+    text = "; ".join(texts)
+    error_class = _rest_error_class(code, cause_codes, text)
+    return _failed(
+        error_class,
+        http_status,
+        str(code),
+        text or f"REST error code {code}",
+        stale_key=error_class == AUTH_FAILED,
+        cause_codes=tuple(cause_codes),
+    )
+
+
+def _text_or_none(value: Any) -> Optional[str]:
+    """Return a vendor code as text, or None when there is none."""
+    return None if value is None else str(value)
+
+
+def classify_xml(
+    http_status: int,
+    xml_status: Optional[str],
+    xml_code: Optional[str],
+    text: str,
+    *,
+    at_keygen: bool = False,
+) -> Verdict:
+    """Classify one answer of the XML API.
+
+    Parameters:
+        http_status: the HTTP status of the answer.
+        xml_status: the `status` attribute of the `response` element.
+        xml_code: the `code` attribute of the `response` element, if any.
+        text: all message text of the answer, joined.
+        at_keygen: True for the key request, where every refusal means the
+            user and password were not accepted.
+    """
+    if xml_status == "success" and 200 <= http_status < 300:
+        return Verdict(ok=True, vendor_code=xml_code)
+    detail = text or f"XML API answer with status {xml_status!r}"
+    if at_keygen:
+        return _failed(AUTH_FAILED, http_status, xml_code, detail)
+    code = _as_int(xml_code)
+    if code in (16, 22):
+        return _failed(AUTH_FAILED, http_status, xml_code, detail, stale_key=True)
+    if is_lock_text(text):
+        return _failed(LOCKED, http_status, xml_code, detail)
+    if code == 403 or http_status == 403:
+        lowered = text.lower()
+        if any(mark in lowered for mark in assumptions.INVALID_CREDENTIAL_MARKERS):
+            return _failed(AUTH_FAILED, http_status, xml_code, detail, stale_key=True)
+        # The vendor uses 403 for a refused key and for missing rights alike.
+        # Without a text that names the key it is a privilege problem, and a
+        # renewed key is still worth one attempt.
+        return _failed(PERMISSION_DENIED, http_status, xml_code, detail, stale_key=True)
+    if code is not None and code in _CAUSE_CODE_CLASS:
+        return _failed(_CAUSE_CODE_CLASS[code], http_status, xml_code, detail)
+    if code is None and xml_status is None:
+        return _classify_status(http_status, detail)
+    return _failed(VENDOR_ERROR, http_status, xml_code, detail)
+
+
+def classify_job(job_status: Optional[str], job_result: Optional[str]) -> str:
+    """Say whether a commit job is running, succeeded or failed (V1.6).
+
+    A finished job whose result is neither a known success nor a known
+    failure is `JOB_UNKNOWN`; the adapter never reports it as enforced.
+    """
+    if job_status not in assumptions.JOB_STATUS_FINISHED:
+        return JOB_RUNNING
+    if job_result in assumptions.JOB_RESULT_OK:
+        return JOB_OK
+    if job_result in assumptions.JOB_RESULT_FAILED:
+        return JOB_FAILED
+    return JOB_UNKNOWN
+
+
+def activation_failed(detail: str) -> Verdict:
+    """Build the verdict of a commit job that finished with a failure."""
+    return _failed(ACTIVATION_FAILED, None, None, detail)
