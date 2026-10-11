@@ -411,7 +411,9 @@ def test_job_still_running_at_the_end_of_the_budget_is_activating() -> None:
     assert clock.now - start <= 25
     assert set(clock.sleeps) == {2.0}
     assert deleted(wire) == []
-    assert result.created_objects == [SRC_OBJECT, DST_OBJECT, SVC_OBJECT]
+    # Conformance C3: the rule that stays staged is named as well.
+    assert result.created_objects == [SRC_OBJECT, DST_OBJECT, SVC_OBJECT, RULE]
+    assert RULE in (result.error_detail or "")
 
 
 def test_job_that_cannot_be_read_is_activating_with_the_fault_class() -> None:

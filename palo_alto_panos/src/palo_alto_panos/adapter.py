@@ -220,6 +220,8 @@ class _Call:
     rule_name: Optional[str] = None
     renewed: bool = False
     keep_staged: bool = False
+    # The names the last commit request was sent for (OD-COMMIT-UNKNOWN).
+    committing: Tuple[str, ...] = ()
     undo: List[_Undo] = field(default_factory=list)
     last: VendorResponse = field(default_factory=VendorResponse)
     observed: Optional[ObservedRule] = None
@@ -860,7 +862,16 @@ class PaloAltoPanosAdapter:
             created = list(failure.staged)
         # Once an activation may have run, its changes stay (A.2.6, D2).
         kept = (STATE_IN_FORCE_UNPROVEN, STATE_ACTIVATING)
-        if not call.keep_staged and failure.state not in kept:
+        undone = not call.keep_staged and failure.state not in kept
+        if not undone and failure.staged is None and call.undo:
+            # Conformance C3: after a commit nothing is undone; name every
+            # rule and object of the call that stays staged or in force.
+            stays = [step.name for step in call.undo]
+            created += [name for name in stays if name not in created]
+            detail = f"{detail}; not undone, stays staged or in force: " + ", ".join(
+                stays
+            )
+        if undone:
             left = self._undo_all(call)
             # OD-UNDO-BUDGET: whatever could not be undone, rule or object,
             # is named in both places. A failure that names what stays
@@ -1450,38 +1461,53 @@ class PaloAltoPanosAdapter:
         settles the state with `verify_status`.
         """
         admin = call.settings.commit_admin
+        call.committing = tuple(staged)
         verdict, answer, reply = self._xml(call, xmlapi.commit_request(admin))
         if not verdict.ok or answer is None:
             status = reply.status
             unreadable = answer is None and status is not None and 200 <= status < 300
             if reply.fate_unknown() or unreadable:
                 call.keep_staged = True
-                names = ", ".join(staged) or "none"
-                detail = (
-                    f"commit: {verdict.detail}; the fate of the commit request is "
-                    "unknown: it is not repeated and nothing is undone; staged: "
-                    f"{names}; settle with verify_status after "
-                    f"{self._retry_after_seconds} seconds"
-                )
                 error_class = verdict.error_class or VENDOR_ERROR
-                raise _Abort(
-                    _Failure(
-                        error_class,
-                        True,
-                        detail,
-                        retry_after_seconds=self._retry_after_seconds,
-                        staged=tuple(staged),
-                    )
-                )
+                raise self._unknown_fate(call, error_class, f"commit: {verdict.detail}")
             raise self._stop(verdict, "commit")
         if xmlapi.nothing_to_commit(answer):
             return None
         job = xmlapi.extract_job_id(answer)
         call.keep_staged = True
         if job is None:
+            # Conformance C3: accepted, but nothing says which job runs it or
+            # how it ends: the fate of the commit is unknown.
             detail = "the commit was accepted without a job id"
-            raise _Abort(_Failure(VENDOR_ERROR, False, detail))
+            raise self._unknown_fate(call, VENDOR_ERROR, detail)
         return job
+
+    def _unknown_fate(
+        self, call: _Call, error_class: str, what: str, job: Optional[str] = None
+    ) -> _Abort:
+        """End a call whose commit has an unknown fate (OD-COMMIT-UNKNOWN).
+
+        Not repeated, nothing undone; `retryable: true`, the names the
+        commit was for in `created_objects` and `error_detail`, and
+        `retry_after_seconds`, after which the caller settles the state with
+        `verify_status`.
+        """
+        names = ", ".join(call.committing) or "none"
+        detail = (
+            f"{what}; the fate of the commit is unknown: it is not repeated and "
+            f"nothing is undone; staged: {names}; settle with verify_status "
+            f"after {self._retry_after_seconds} seconds"
+        )
+        return _Abort(
+            _Failure(
+                error_class,
+                True,
+                detail,
+                activation_id=job,
+                retry_after_seconds=self._retry_after_seconds,
+                staged=call.committing,
+            )
+        )
 
     def _await_job(self, call: _Call, job: str) -> None:
         """Read the commit job until it has finished.
@@ -1510,8 +1536,10 @@ class PaloAltoPanosAdapter:
                 failed = activation_failed(f"commit job {job} failed: {view.details}")
                 raise self._stop(failed, "activation")
             if outcome != JOB_RUNNING:
+                # Conformance C3: the job ended and its result says neither
+                # success nor failure: the fate of the commit is unknown.
                 detail = f"job {job} finished with an unknown result"
-                raise _Abort(_Failure(VENDOR_ERROR, False, detail, activation_id=job))
+                raise self._unknown_fate(call, VENDOR_ERROR, detail, job)
             if call.deadline.remaining() < JOB_POLL_SECONDS + MIN_ATTEMPT_SECONDS:
                 detail = f"commit job {job} is still running"
                 raise _Abort(_Failure(TIMEOUT, True, detail, STATE_ACTIVATING, job))
