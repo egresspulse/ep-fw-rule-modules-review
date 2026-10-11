@@ -20,6 +20,7 @@ ever travels in a URL: it is sent in the `X-PAN-KEY` header only.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import secrets
@@ -59,6 +60,10 @@ KIND_RESOURCES = {
     "service": "Objects/Services",
 }
 LAB_MARKER = "RECEIVED FROM A FIREWALL"
+# The read of the whole running configuration (P13) and the elements of a
+# configuration that hold secrets; neither may reach a recording (S-N3).
+EXPORT_CMD = "<show><config><running></running></config></show>"
+CONFIG_SECRET_TAGS = ("<phash>", "<private-key>", "<bind-password>")
 FAKE_MARKER = "SYNTHETIC (FakeFirewall, no firewall was contacted)"
 
 
@@ -314,10 +319,17 @@ class RecordingWire:
         }
         response: Dict[str, Any]
         if isinstance(outcome, WireResponse):
+            body = outcome.body.decode("utf-8", "replace")
+            if seen.is_op(EXPORT_CMD):
+                # The whole configuration holds password hashes, private
+                # keys and bind passwords (device facts): only its digest
+                # is kept (security item S-N3).
+                digest = hashlib.sha256(outcome.body).hexdigest()
+                body = f"<export omitted; sha256 {digest}>"
             response = {
                 "status": outcome.status,
                 "headers": outcome.headers,
-                "body": outcome.body.decode("utf-8", "replace"),
+                "body": body,
             }
         else:
             response = {"failure": outcome.kind, "sent": outcome.sent}
@@ -359,6 +371,9 @@ class RecordingWire:
         for secret in self._secrets:
             if secret and secret in text:
                 raise BenchError(f"a secret reached the recording {path.name}")
+        for tag in CONFIG_SECRET_TAGS:
+            if tag in text:
+                raise BenchError(f"{tag} reached the recording {path.name}")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text + "\n", encoding="ascii")
 
@@ -559,7 +574,7 @@ class Client:
 
     def running_export(self) -> str:
         """Return the whole running configuration as text (P13)."""
-        answer = self.op("<show><config><running></running></config></show>")
+        answer = self.op(EXPORT_CMD)
         if answer.status != "success":
             raise BenchError(f"running export: {answer.text}")
         return ET.tostring(answer.root, encoding="unicode")

@@ -20,4 +20,4 @@ venv/
 *.tfvars
 credentials*
 secrets*
-tests/recordings/lab/
+**/tests/recordings/lab/

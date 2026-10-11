@@ -12,6 +12,7 @@ account with the wide role. It is a model, not evidence (see `fakefw.py`).
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Iterator, List, Optional, Tuple
 
@@ -419,3 +420,56 @@ def test_recording_wire_passes_answers_through() -> None:
     outcome = wire.send(BASE_URL + "/api/?type=op&cmd=x", "POST", {}, None, 1.0)
     assert isinstance(outcome, WireResponse)
     assert wire.exchanges[0]["response"]["status"] == outcome.status
+
+
+SECRET_EXPORT = (
+    "<mgt-config><users><entry name='admin'><phash>$5$DUMMYHASH</phash>"
+    "</entry></users></mgt-config><shared><certificate><entry name='c'>"
+    "<private-key>DUMMYPRIVKEY</private-key></entry></certificate>"
+    "<server-profile><ldap><entry name='l'><bind-password>DUMMYBINDPW"
+    "</bind-password></entry></ldap></server-profile></shared><devices>"
+)
+
+
+def test_p13_records_no_export_body(tmp_path: Path) -> None:
+    """S-N3: the whole running configuration never reaches a recording."""
+    bench, fw = fake_bench(tmp_path)
+    plain = fw._export
+
+    def with_secrets(config):  # type: ignore[no-untyped-def]
+        """Answer the export with the secret elements a device holds."""
+        answer = plain(config)
+        body = answer.body.decode().replace("<devices>", SECRET_EXPORT, 1)
+        return WireResponse(answer.status, answer.headers, body.encode())
+
+    fw._export = with_secrets  # type: ignore[method-assign]
+    bench.begin()
+    scenarios.p13_scope(bench)
+    bench.finish("test_p13_scope")
+    bench.cleanup()
+    texts = [path.read_text(encoding="ascii") for path in tmp_path.iterdir()]
+    for marker in ("DUMMYHASH", "DUMMYPRIVKEY", "DUMMYBINDPW", "<phash>"):
+        assert not [text for text in texts if marker in text], marker
+    assert any("<export omitted; sha256 " in text for text in texts)
+
+
+@pytest.mark.parametrize("tag", ["<phash>", "<private-key>", "<bind-password>"])
+def test_recorder_refuses_a_body_with_a_configuration_secret(
+    tmp_path: Path, tag: str
+) -> None:
+    """S-N3: a secret element of a configuration stops the save."""
+    wire = RecordingWire(FakeFirewall(), [])
+    wire.exchanges.append({"response": {"body": f"<x>{tag}v</x>"}})
+    with pytest.raises(BenchError, match="reached the recording"):
+        wire.save(tmp_path / "x.json", FAKE_MARKER, "x")
+    assert not (tmp_path / "x.json").exists()
+
+
+def test_lab_recordings_are_ignored_by_git_in_the_module_folder() -> None:
+    """S-N3: .gitignore covers tests/recordings/lab of this module too."""
+    module = Path(__file__).resolve().parents[2]
+    probe = "tests/recordings/lab/run/test.json"
+    found = subprocess.run(
+        ["git", "check-ignore", "-q", probe], cwd=module, check=False
+    )
+    assert found.returncode == 0
