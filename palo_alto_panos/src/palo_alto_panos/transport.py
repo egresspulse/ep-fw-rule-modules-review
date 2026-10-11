@@ -36,6 +36,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    Iterable,
     List,
     Optional,
     Protocol,
@@ -657,6 +658,7 @@ class Transport:
         jitter: Callable[[float, float], float],
         secrets: Set[str],
         log_fields: Dict[str, Any],
+        log_secrets: Iterable[str] = (),
     ) -> None:
         """Bind the transport to one call.
 
@@ -670,6 +672,11 @@ class Transport:
                 which adds a key obtained during the call.
             log_fields: fields every log line of the call carries
                 (`request_id`, `method`).
+            log_secrets: values kept out of log lines only, not out of
+                results: the user name of a user and password (A.5 lists
+                it as a secret field; security item S-N6). A result keeps
+                it, because the user name is also the commit administrator
+                and may be part of a rule description.
         """
         self._wire = wire
         self._base_url = base_url
@@ -677,6 +684,7 @@ class Transport:
         self._sleep = sleep
         self._jitter = jitter
         self._secrets = secrets
+        self._log_secrets = frozenset(value for value in log_secrets if value)
         self._log_fields = log_fields
         self._logger = logging.getLogger(LOGGER_NAME)
 
@@ -754,7 +762,8 @@ class Transport:
         else:
             fields["status"] = None
             fields["failure"] = outcome.kind
-        self._logger.info(json.dumps(redact(fields, self._secrets), sort_keys=True))
+        hidden = set(self._secrets) | self._log_secrets
+        self._logger.info(json.dumps(redact(fields, hidden), sort_keys=True))
         if self._logger.isEnabledFor(logging.DEBUG):
             debug: Dict[str, Any] = dict(fields)
             debug["event"] = "http_body"
@@ -764,10 +773,10 @@ class Transport:
                 # Redacted whole, then cut (A.8, security finding F4).
                 debug["response_body"] = redact_and_cut(
                     outcome.body.decode("utf-8", errors="replace"),
-                    self._secrets,
+                    hidden,
                     DEBUG_BODY_CHARACTERS,
                 )
-            self._logger.debug(json.dumps(redact(debug, self._secrets), sort_keys=True))
+            self._logger.debug(json.dumps(redact(debug, hidden), sort_keys=True))
 
 
 def _within_ceiling(outcome: WireOutcome) -> WireOutcome:

@@ -44,6 +44,8 @@ _SECRET_NAMES = frozenset(
         "session_id",
         "set-cookie",
         "token",
+        "user",
+        "username",
         "x-pan-key",
     }
 )

@@ -814,6 +814,7 @@ class PaloAltoPanosAdapter:
                 jitter=self._jitter,
                 secrets=secret_values,
                 log_fields={"request_id": call_id, "method": method},
+                log_secrets=[settings.username or ""],
             ),
             secrets=secret_values,
         )

@@ -126,7 +126,8 @@ def test_password_with_reserved_characters_is_redacted_in_encoded_form() -> None
 def test_field_names_are_enough_without_a_known_secret() -> None:
     """Text in the shapes the module meets is cleaned by name alone."""
     samples = {
-        "user=u&password=FAKE-1&x=1": "user=u&password=" + MARKER + "&x=1",
+        # A.5 lists the user name as a secret field (security item S-N6).
+        "user=u&password=FAKE-1&x=1": f"user={MARKER}&password={MARKER}&x=1",
         "/api/?type=keygen&key=FAKE-2": "/api/?type=keygen&key=" + MARKER,
         '{"api_key": "FAKE-3", "a": 1}': '{"api_key": "' + MARKER + '", "a": 1}',
         "<result><key>FAKE-4</key></result>": "<result><key>"
