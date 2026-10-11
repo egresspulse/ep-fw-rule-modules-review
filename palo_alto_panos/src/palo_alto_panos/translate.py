@@ -387,6 +387,11 @@ def settings_from_context(ctx: Context) -> Settings:
             `vendor_options` is refused (A.5), as is `placement.mode =
             container`, which this vendor does not have (section 1.2).
     """
+    if ctx.type_faults:
+        # A.7, conformance C13: a field of the wrong JSON type is a value the
+        # module cannot accept, not a missing field.
+        names = ", ".join(ctx.type_faults)
+        raise ValidationFailure(f"context field of the wrong type: {names}")
     if ctx.unknown_fields:
         # A.5, A.6: a field the contract does not name is VALIDATION. The
         # names are reported; their values are not, as one may be a secret.

@@ -296,26 +296,44 @@ def test_missing_context_fields_raise_the_one_allowed_exception() -> None:
     for data in (
         {},
         {"vendor": "palo_alto_panos"},
-        {"vendor": "v", "mgmt_url": "u", "credentials": "x", "ca_pem": "p"},
         {"vendor": "v", "mgmt_url": "u", "credentials": {}, "ca_pem": "p"},
-        {
-            "vendor": "v",
-            "mgmt_url": "u",
-            "credentials": {"kind": "k"},
-            "ca_pem": "p",
-            "placement": 1,
-        },
-        {
-            "vendor": "v",
-            "mgmt_url": "u",
-            "credentials": {"kind": "k"},
-            "ca_pem": "p",
-            "vendor_options": 1,
-        },
         "not an object",
     ):
         with pytest.raises(ContextError):
             Context.from_mapping(data)
+
+
+@pytest.mark.parametrize(
+    "changes, named",
+    [
+        ({"credentials": "x"}, "credentials"),
+        ({"credentials": ["api_key"]}, "credentials"),
+        ({"placement": 1}, "placement"),
+        ({"vendor_options": 1}, "vendor_options"),
+        ({"vendor_options": "v11.1"}, "vendor_options"),
+    ],
+)
+def test_context_field_of_the_wrong_type_is_validation(
+    changes: Dict[str, Any], named: str
+) -> None:
+    """A.7, conformance C13: present but mistyped is VALIDATION, not raised."""
+    data: Dict[str, Any] = {
+        "vendor": "palo_alto_panos",
+        "mgmt_url": "https://fw.lab.example",
+        "credentials": {"kind": "api_key", "api_key": FAKE_API_KEY},
+        "ca_pem": "p",
+        "vendor_options": {"rest_version": "v11.1", "commit_admin": "a"},
+    }
+    data.update(changes)
+    ctx = Context.from_mapping(data)
+    for call in (
+        lambda a: a.verify_status(ctx, block_payload()),
+        lambda a: a.health_check(ctx),
+        lambda a: a.list_managed_rules(ctx),
+    ):
+        result = call(adapter_with(ScriptedWire([])))
+        assert (result.succeeded, result.error_class) == (False, "VALIDATION")
+        assert named in (result.error_detail or "")
 
 
 def test_context_repr_holds_no_secret() -> None:

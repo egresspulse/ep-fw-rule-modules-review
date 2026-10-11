@@ -69,7 +69,7 @@ def is_retryable(error_class: str, http_status: Optional[int]) -> bool:
 
 
 class ContextError(ValueError):
-    """A required field of the connection context is missing or mistyped.
+    """A required field of the connection context is missing.
 
     This is the one exception A.7 allows: a programming error in the caller.
     Values that are present but not acceptable are returned as `VALIDATION`.
@@ -128,6 +128,10 @@ class Context:
     A.5 does not name, `deadline_seconds` included: the deadline is set when
     the adapter is built (OD-DEADLINE). The adapter returns `VALIDATION` for
     a context that carries any of them.
+
+    `type_faults` names the fields that are present with the wrong JSON type
+    (conformance C13): A.7 allows an exception only for a missing field, so
+    the adapter returns these as `VALIDATION` too.
     """
 
     vendor: str
@@ -139,30 +143,38 @@ class Context:
     vendor_options: Dict[str, Any] = field(default_factory=dict)
     request_id: Optional[str] = None
     unknown_fields: Tuple[str, ...] = ()
+    type_faults: Tuple[str, ...] = ()
 
     @staticmethod
     def from_mapping(data: Mapping[str, Any]) -> "Context":
         """Build a context from the JSON object of A.5.
 
         Raises:
-            ContextError: a required field is missing or has the wrong JSON
-                type. Unacceptable values are not judged here; the adapter
-                returns them as `VALIDATION`.
+            ContextError: a required field is missing (A.7). A field that is
+                present with the wrong JSON type is recorded in
+                `type_faults`, and unacceptable values are not judged here;
+                the adapter returns both as `VALIDATION`.
         """
         if not isinstance(data, Mapping):
             raise ContextError("the connection context must be an object")
         for key in ("vendor", "mgmt_url", "credentials", "ca_pem"):
             if key not in data:
                 raise ContextError(f"the connection context lacks '{key}'")
+        faults: List[str] = []
         raw_credentials = data["credentials"]
-        if not isinstance(raw_credentials, Mapping) or "kind" not in raw_credentials:
-            raise ContextError("credentials must be an object with a 'kind'")
+        if not isinstance(raw_credentials, Mapping):
+            faults.append("credentials")
+            raw_credentials = {"kind": ""}
+        elif "kind" not in raw_credentials:
+            raise ContextError("the connection context lacks 'credentials.kind'")
         raw_placement = data.get("placement", {})
         if not isinstance(raw_placement, Mapping):
-            raise ContextError("placement must be an object")
+            faults.append("placement")
+            raw_placement = {}
         raw_options = data.get("vendor_options", {})
         if not isinstance(raw_options, Mapping):
-            raise ContextError("vendor_options must be an object")
+            faults.append("vendor_options")
+            raw_options = {}
         unknown = _unknown(data, CONTEXT_KEYS, "")
         unknown += _unknown(raw_credentials, CREDENTIAL_KEYS, "credentials.")
         unknown += _unknown(raw_placement, PLACEMENT_KEYS, "placement.")
@@ -186,6 +198,7 @@ class Context:
             vendor_options=dict(raw_options),
             request_id=data.get("request_id"),
             unknown_fields=unknown,
+            type_faults=tuple(faults),
         )
 
 
