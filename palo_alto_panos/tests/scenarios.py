@@ -398,11 +398,17 @@ def scenario_8_fqdn_destination(bench: Bench) -> None:
 def scenario_9_missing_zone(bench: Bench) -> None:
     """9 (V1.13): a zone that does not exist; the class is recorded."""
     payload = bench.block("s9")
-    ctx = bench.context(options={"from_zones": [bench.name("s9", "nozone")]})
+    # Conformance R2-C8: a zone name of at most 31 characters (PAN-OS's
+    # documented limit for a zone), still different for every run.
+    zone = "nozone-" + bench.settings.run_id.rsplit("-", 1)[-1]
+    assert len(zone) <= 31, zone
+    ctx = bench.context(options={"from_zones": [zone]})
     result = bench.adapter.apply_block_rule(ctx, payload)
     bench.note(
         "V1.13 missing zone",
         {
+            "zone": zone,
+            "zone_length": len(zone),
             "error_class": result.error_class,
             "state": result.state,
             "retryable": result.retryable,

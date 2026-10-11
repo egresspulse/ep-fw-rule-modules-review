@@ -155,7 +155,11 @@ def test_scenario_8_fqdn_destination(lab: Bench) -> None:
 def test_scenario_9_missing_zone(lab: Bench) -> None:
     """Scenario 9; the fake answers as the vendor's example (VALIDATION)."""
     scenarios.scenario_9_missing_zone(lab)
-    assert lab.notes["V1.13 missing zone"]["error_class"] == "VALIDATION"
+    note = lab.notes["V1.13 missing zone"]
+    assert note["error_class"] == "VALIDATION"
+    # R2-C8: a zone name PAN-OS could hold, recorded with its length.
+    assert note["zone"] == "nozone-" + RUN_ID.rsplit("-", 1)[-1]
+    assert note["zone_length"] <= 31
 
 
 def test_p4_placement(lab: Bench) -> None:
