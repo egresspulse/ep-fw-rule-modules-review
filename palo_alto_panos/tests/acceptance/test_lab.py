@@ -73,8 +73,23 @@ def test_lab_variables_are_set() -> None:
 
 
 def test_v121_probe(bench: Bench) -> None:
-    """V1.21: the candidate read's answer for both keys, recorded."""
+    """V1.21: the candidate read's answer for both keys, recorded.
+
+    The first test on the bench: it fails with a clear message when the
+    candidate proof does not hold for the narrow key, since every commit of
+    the module would then be VALIDATION.
+    """
     scenarios.v121_probe(bench)
+
+
+def test_v121_commit_for_another(bench: Bench) -> None:
+    """V1.21: does PAN-OS run a partial commit naming another administrator?"""
+    scenarios.v121_commit_for_another(bench)
+
+
+def test_v121_job_user(bench: Bench) -> None:
+    """V1.21 candidate: the user field of a job the narrow key starts."""
+    scenarios.v121_job_user(bench)
 
 
 def test_health_check(bench: Bench) -> None:

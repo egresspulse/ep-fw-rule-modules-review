@@ -21,7 +21,7 @@ from typing import Any, Dict, Iterable, List, Tuple
 from bench import Bench, BenchError, Seen, strip_run
 
 from palo_alto_panos import ObservedRule
-from palo_alto_panos.redact import _spellings
+from palo_alto_panos.redact import _spellings, redact
 from palo_alto_panos.transport import LOGGER_NAME, WireFailure
 
 UNREACHABLE = WireFailure("unreachable", "fault injected by the test", False)
@@ -766,7 +766,45 @@ def v121_probe(bench: Bench) -> Dict[str, Any]:
     bench.note("V1.21 probe", probes)
     for probe in probes.values():
         assert probe["status"] in ("success", "error"), probe
+    narrow = probes["module key"]
+    if not narrow["proof_holds"].get(settings.admin):
+        answer = json.dumps(redact(narrow, settings.secrets()))[:1000]
+        raise BenchError(
+            f"V1.21 candidate read does not prove {settings.admin} owns the "
+            f"narrow key; every commit will be VALIDATION: {answer}"
+        )
     return probes
+
+
+def v121_commit_for_another(bench: Bench) -> Dict[str, Any]:
+    """V1.21, second half: a partial commit naming another administrator.
+
+    The wide key stages one object of this run; the narrow key then sends a
+    partial commit naming the wide account. What PAN-OS answers is recorded
+    (whether it refuses, and who the job's user is). Afterwards the wide
+    account commits its own change and the clean-up removes the object.
+    """
+    settings = bench.settings
+    name = bench.name("v121", "obj")
+    bench.second.create_object(
+        "address", {"@name": name, "ip-netmask": "192.0.2.99/32"}
+    )
+    try:
+        answer = bench.own.commit_answer(settings.wide_admin)
+        answer["object_in_force_after"] = name in bench.own.running_names("address")
+    finally:
+        bench.second_commit()
+    bench.note("V1.21 partial commit naming another administrator", answer)
+    assert answer["status"] in ("success", "error"), answer
+    return answer
+
+
+def v121_job_user(bench: Bench) -> Dict[str, Any]:
+    """V1.21 candidate: the user field of a job the narrow key starts."""
+    found = bench.own.job_user_of("<validate><full></full></validate>")
+    bench.note("V1.21 job user of validate full (narrow key)", found)
+    assert found["status"] in ("success", "error"), found
+    return found
 
 
 class _Lines(logging.Handler):

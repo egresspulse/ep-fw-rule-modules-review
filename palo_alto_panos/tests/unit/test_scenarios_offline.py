@@ -251,6 +251,38 @@ def test_p14_read_back_refused(lab: Bench) -> None:
     scenarios.p14_read_back_refused(lab)
 
 
+def test_v121_probe_fails_clearly_when_the_proof_does_not_hold(lab: Bench) -> None:
+    """R2-S-F2: a narrow key whose owner is not proved fails the probe."""
+    fw = lab.recorder.inner
+    assert isinstance(fw, FakeFirewall)
+    fw.fail(
+        lambda r: r.is_xml("op", "<show><admins>"),
+        WireResponse(
+            200,
+            {},
+            b"<response status='success'><result><admins><entry>"
+            b"<admin>someone</admin><type>Web</type></entry></admins></result>"
+            b"</response>",
+        ),
+    )
+    with pytest.raises(BenchError, match="does not prove ep-firewall-svc owns"):
+        scenarios.v121_probe(lab)
+    fw.faults.clear()
+
+
+def test_v121_commit_for_another(lab: Bench) -> None:
+    """V1.21: the fake runs the commit; the result is recorded."""
+    answer = scenarios.v121_commit_for_another(lab)
+    assert answer["job_user"] == OTHER_ADMIN
+    assert answer["object_in_force_after"] is True
+
+
+def test_v121_job_user(lab: Bench) -> None:
+    """V1.21: the fake does not know the command; the answer is recorded."""
+    found = scenarios.v121_job_user(lab)
+    assert found["status"] == "error"
+
+
 def test_v121_probe(lab: Bench) -> None:
     """The V1.21 probe; the fake lists the caller only."""
     probes = scenarios.v121_probe(lab)

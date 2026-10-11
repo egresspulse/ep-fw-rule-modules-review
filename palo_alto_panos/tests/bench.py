@@ -528,6 +528,15 @@ class Client:
         if status != 200:
             raise BenchError(f"replace of rule {name}: HTTP {status}")
 
+    def create_object(self, kind: str, entry: Dict[str, Any]) -> None:
+        """Create one address or service object of this run in the candidate."""
+        name = str(entry["@name"])
+        self._guard(name)
+        body = dict(entry, **{"@location": "vsys", "@vsys": self._settings.vsys})
+        status, _ = self._rest("POST", kind, name, body={"entry": [body]})
+        if status != 200:
+            raise BenchError(f"create of {kind} {name}: HTTP {status}")
+
     def create_rule(self, entry: Dict[str, Any]) -> None:
         """Create one rule of this run in the candidate, at the bottom."""
         name = str(entry["@name"])
@@ -612,17 +621,61 @@ class Client:
         job = answer.root.findtext("./result/job")
         if job is None:
             return None
+        result = self._wait_job(job).findtext("result")
+        if result != "OK":
+            raise BenchError(f"commit job {job} of {admin}: {result}")
+        return job
+
+    def _wait_job(self, job: str) -> ET.Element:
+        """Poll one job until it has finished; return its `job` element."""
         end = self._clock() + self._settings.job_seconds
         while True:
             status = self.op(f"<show><jobs><id>{job}</id></jobs></show>", "job")
-            if status.root.findtext(".//job/status") == "FIN":
-                result = status.root.findtext(".//job/result")
-                if result != "OK":
-                    raise BenchError(f"commit job {job} of {admin}: {result}")
-                return job
+            found = status.root.find(".//job")
+            if found is not None and found.findtext("status") == "FIN":
+                return found
             if self._clock() > end:
-                raise BenchError(f"commit job {job} of {admin} did not finish")
+                raise BenchError(f"job {job} did not finish")
             self._sleep(2.0)
+
+    def commit_answer(self, admin: str) -> Dict[str, Any]:
+        """Send a partial commit naming `admin`; describe what happened.
+
+        Nothing is raised: the V1.21 check records whether PAN-OS runs a
+        partial commit that names an administrator other than the one whose
+        key sends it.
+        """
+        cmd = (
+            "<commit><partial><admin><member>"
+            f"{_xml_literal(admin)}</member></admin></partial></commit>"
+        )
+        answer = self._xml(
+            (("type", "commit"), ("action", "partial"), ("cmd", cmd)), "commit"
+        )
+        found: Dict[str, Any] = {
+            "status": answer.status,
+            "message": redact_and_cut(answer.text, self._settings.secrets(), 300),
+            "job": answer.root.findtext("./result/job"),
+        }
+        if found["job"]:
+            job = self._wait_job(str(found["job"]))
+            found["job_result"] = job.findtext("result")
+            found["job_user"] = job.findtext("user")
+        return found
+
+    def job_user_of(self, cmd: str) -> Dict[str, Any]:
+        """Send an op command that starts a job; record the job's user field."""
+        answer = self.op(cmd, "job probe")
+        found: Dict[str, Any] = {
+            "status": answer.status,
+            "message": redact_and_cut(answer.text, self._settings.secrets(), 300),
+            "job": answer.root.findtext(".//job"),
+        }
+        if answer.status == "success" and found["job"]:
+            job = self._wait_job(str(found["job"]))
+            found["job_user"] = job.findtext("user")
+            found["job_type"] = job.findtext("type")
+        return found
 
     def take_lock(self, kind: str) -> None:
         """Take a configuration or commit lock as this account."""
