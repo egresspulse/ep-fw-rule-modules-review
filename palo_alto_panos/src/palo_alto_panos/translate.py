@@ -15,7 +15,18 @@ from __future__ import annotations
 import ipaddress
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
+from typing import (
+    AbstractSet,
+    Any,
+    Dict,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+)
 from urllib.parse import urlsplit
 
 from . import assumptions
@@ -501,10 +512,22 @@ def _cidr_value(value: Any) -> str:
     return value
 
 
+ADDRESS_SPEC_KEYS = frozenset({"kind", "value", "object_name"})
+SERVICE_SPEC_KEYS = frozenset({"protocol", "port", "object_name"})
+
+
+def _no_unknown(raw: Mapping[str, Any], allowed: AbstractSet[str], what: str) -> None:
+    """Refuse a field of a payload object that A.6 does not define (A.7)."""
+    unknown = sorted(f"{what}.{key}" for key in raw if key not in allowed)
+    if unknown:
+        raise ValidationFailure(f"unknown payload field: {', '.join(unknown)}")
+
+
 def _address_spec(raw: Any, what: str, prefix: str, kinds: Sequence[str]) -> ObjectSpec:
     """Turn a source or destination of the payload into an address object."""
     if not isinstance(raw, Mapping):
         raise ValidationFailure(f"{what} must be an object")
+    _no_unknown(raw, ADDRESS_SPEC_KEYS, what)
     kind = raw.get("kind")
     if kind not in kinds:
         raise ValidationFailure(f"{what}.kind must be one of: {', '.join(kinds)}")
@@ -523,6 +546,7 @@ def _service_spec(raw: Any, prefix: str) -> ObjectSpec:
     """Turn the service of the payload into a service object."""
     if not isinstance(raw, Mapping):
         raise ValidationFailure("service must be an object")
+    _no_unknown(raw, SERVICE_SPEC_KEYS, "service")
     protocol = raw.get("protocol")
     if protocol not in ("tcp", "udp"):
         raise ValidationFailure("service.protocol must be tcp or udp")

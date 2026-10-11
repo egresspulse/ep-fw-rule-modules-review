@@ -917,3 +917,57 @@ def test_quoting_characters_are_refused_whatever_the_assumed_pattern_allows(
     for bad in ("EP-a'b", 'EP-a"b', "EP-a]b", "EP-a[b", "EP-a/b", "EP-a<b", "EP-a&b"):
         with pytest.raises(ValidationFailure):
             translate.check_name(bad, "rule_name", "EP-")
+
+
+@pytest.mark.parametrize(
+    "changes, named",
+    [
+        (
+            {
+                "source": {
+                    "kind": "ip",
+                    "value": "10.0.1.10",
+                    "object_name": SRC_OBJECT,
+                    "zone": "trust",
+                }
+            },
+            "source.zone",
+        ),
+        (
+            {
+                "destination": {
+                    "kind": "fqdn",
+                    "value": "blocked-a.lab.example",
+                    "object_name": DST_OBJECT,
+                    "ttl": 5,
+                }
+            },
+            "destination.ttl",
+        ),
+        (
+            {
+                "service": {
+                    "protocol": "tcp",
+                    "port": 443,
+                    "object_name": SVC_OBJECT,
+                    "source_port": 1024,
+                }
+            },
+            "service.source_port",
+        ),
+    ],
+)
+def test_unknown_field_inside_a_payload_object_is_validation(
+    changes: Dict[str, Any], named: str
+) -> None:
+    """A.6, A.7: an unknown field at any depth of the payload is refused."""
+    with pytest.raises(ValidationFailure, match=f"unknown payload field: {named}"):
+        translate.plan_block(block_payload(**changes), settings())
+
+
+def test_unknown_field_of_an_exempt_source_is_validation() -> None:
+    """A.6: the exempt sources of a provider block are checked the same way."""
+    payload = provider_payload(["10.0.1.20"])
+    payload["exempt_sources"][0]["comment"] = "x"
+    with pytest.raises(ValidationFailure, match="exempt_sources entry.comment"):
+        translate.plan_provider_block(payload, settings())
