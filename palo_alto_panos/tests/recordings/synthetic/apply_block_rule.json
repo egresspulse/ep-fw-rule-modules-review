@@ -663,6 +663,75 @@
           ],
           [
             "cmd",
+            "<show><config><running><xpath>devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/address/entry[@name='EP-src-10-0-1-10']</xpath></running></config></show>"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "text": "<response status=\"success\"><result total-count=\"1\"><entry name=\"EP-src-10-0-1-10\"><ip-netmask>10.0.1.10/32</ip-netmask><description>EP managed</description></entry></result></response>"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/",
+        "query": [
+          [
+            "type",
+            "op"
+          ],
+          [
+            "cmd",
+            "<show><config><running><xpath>devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/address/entry[@name='EP-dst-blocked-a-lab-example']</xpath></running></config></show>"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "text": "<response status=\"success\"><result total-count=\"1\"><entry name=\"EP-dst-blocked-a-lab-example\"><fqdn>blocked-a.lab.example</fqdn><description>EP managed</description></entry></result></response>"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/",
+        "query": [
+          [
+            "type",
+            "op"
+          ],
+          [
+            "cmd",
+            "<show><config><running><xpath>devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/service/entry[@name='EP-svc-tcp-443']</xpath></running></config></show>"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "text": "<response status=\"success\"><result total-count=\"1\"><entry name=\"EP-svc-tcp-443\"><protocol><tcp><port>443</port></tcp></protocol><description>EP managed</description></entry></result></response>"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/",
+        "query": [
+          [
+            "type",
+            "op"
+          ],
+          [
+            "cmd",
             "<show><config><running><xpath>devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules</xpath></running></config></show>"
           ]
         ],

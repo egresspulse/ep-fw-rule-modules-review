@@ -23,7 +23,7 @@ import re
 # nosemgrep: python.lang.security.use-defused-xml.use-defused-xml
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from . import assumptions
 from .limits import MAX_ANSWER_BYTES
@@ -198,6 +198,38 @@ def system_info_request() -> HttpRequest:
 def running_rule_request(vsys: str, rule_name: str) -> HttpRequest:
     """Build the read of one rule from the running configuration (V1.4)."""
     return _post(assumptions.running_rule_query(vsys, rule_name), "read running rule")
+
+
+def running_object_request(vsys: str, kind: str, name: str) -> HttpRequest:
+    """Build the read of one address or service object in force (C1)."""
+    query = assumptions.running_object_query(vsys, kind, name)
+    return _post(query, f"read running {kind}")
+
+
+def _fields_of(element: ET.Element) -> Dict[str, Any]:
+    """Return the children of an entry in the shape of a REST body.
+
+    A child that holds `member` elements becomes `{"member": [...]}`, a
+    child with children a nested mapping, any other child its text.
+    """
+    fields: Dict[str, Any] = {}
+    for child in element:
+        members = child.findall(assumptions.RUNNING_MEMBER_TAG)
+        if members:
+            fields[child.tag] = {"member": [(m.text or "").strip() for m in members]}
+        elif len(child):
+            fields[child.tag] = _fields_of(child)
+        else:
+            fields[child.tag] = (child.text or "").strip()
+    return fields
+
+
+def parse_running_object(answer: XmlAnswer, name: str) -> Optional[Dict[str, Any]]:
+    """Return the fields of the object of that name an answer holds, or None."""
+    for entry in answer.root.iter(assumptions.RUNNING_ENTRY_TAG):
+        if entry.get("name") == name:
+            return _fields_of(entry)
+    return None
 
 
 def rules_node_request(vsys: str) -> HttpRequest:

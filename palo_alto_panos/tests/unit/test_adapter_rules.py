@@ -121,6 +121,18 @@ OBJECT_ENTRIES = [
 ]
 
 
+def running_object(entry: Dict[str, Any]) -> WireResponse:
+    """Build the read of one object in force (conformance C1)."""
+    return xml_answer(
+        f"<response status='success'><result>{to_xml(entry)}</result></response>"
+    )
+
+
+def running_objects(entries: List[Dict[str, Any]] = OBJECT_ENTRIES) -> List[Step]:
+    """Build the reads of the objects of the test rule in force."""
+    return [running_object(entry) for entry in entries]
+
+
 # Members of a customer's own rule: nothing the module manages.
 FOREIGN: Dict[str, Any] = {
     "source": {"member": ["corp-net"]},
@@ -521,8 +533,9 @@ def test_rule_already_staged_while_the_module_commits_is_activating() -> None:
         "<status>ACT</status>"
         "<result>PEND</result></job></result></response>"
     )
-    steps = [*ABSENT_IN_FORCE, rest_entries([rule_entry()]), listing(rule_entry())]
-    steps.append(jobs)
+    steps = [*ABSENT_IN_FORCE, rest_entries([rule_entry()])]
+    steps += [rest_entries([entry]) for entry in OBJECT_ENTRIES]
+    steps += [listing(rule_entry()), jobs]
     result = adapter_with(ScriptedWire(steps)).verify_status(
         make_context(), block_payload()
     )
@@ -811,6 +824,7 @@ def test_key_is_held_in_memory_and_reused_by_the_next_call() -> None:
 def test_key_is_never_placed_in_a_url() -> None:
     """Section 1.3: the key travels in the header only."""
     steps = staged_steps() + [commit_ok(4), job_xml(4, "FIN", "OK"), running_xml()]
+    steps += running_objects()
     steps.append(node(rule_entry()))
     wire = ScriptedWire(steps)
     result = adapter_with(wire).apply_block_rule(make_context(), block_payload())
@@ -1093,7 +1107,14 @@ def test_provider_block_already_as_asked_writes_nothing() -> None:
         f"{to_xml(pass_entry(EX1))}</result></response>"
     )
     order = node(pass_entry(EX1), deny_entry())
-    wire = ScriptedWire(steps + [running_deny, running_pass, order])
+    in_force = running_objects(
+        [
+            OBJECT_ENTRIES[1],
+            OBJECT_ENTRIES[2],
+            {"@name": EX1, "ip-netmask": "10.0.1.20"},
+        ]
+    )
+    wire = ScriptedWire(steps + [running_deny, running_pass] + in_force + [order])
     result = adapter_with(wire).apply_provider_block(
         make_context(), provider_payload(["10.0.1.20"])
     )
@@ -1237,8 +1258,9 @@ def test_job_list_that_cannot_be_read_fails_the_status_instead_of_guessing() -> 
     broken = xml_answer(
         "<response status='error' code='17'><msg>Invalid command</msg></response>"
     )
-    steps = [*ABSENT_IN_FORCE, rest_entries([rule_entry()]), listing(rule_entry())]
-    steps.append(broken)
+    steps = [*ABSENT_IN_FORCE, rest_entries([rule_entry()])]
+    steps += [rest_entries([entry]) for entry in OBJECT_ENTRIES]
+    steps += [listing(rule_entry()), broken]
     result = adapter_with(ScriptedWire(steps)).verify_status(
         make_context(), block_payload()
     )

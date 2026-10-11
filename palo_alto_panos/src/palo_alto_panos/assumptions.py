@@ -121,6 +121,30 @@ def rules_node_query(vsys: str) -> Tuple[Tuple[str, str], ...]:
     )
 
 
+def object_node_xpath(vsys: str, kind: str, name: str) -> str:
+    """Return the xpath of one address or service object of a vsys.
+
+    NOT VERIFIED (assumed, conformance C1): the same operational read of 1.3
+    returns an object in force when the xpath names
+    `.../vsys/entry[@name='<vsys>']/address/entry[@name='<name>']` (or
+    `service`), answering with the object's `entry` element, whose children
+    carry the names of the REST object body (`ip-netmask`, `fqdn`,
+    `protocol/tcp/port`). Source: the lab export shows objects under these
+    nodes (lab-config.sanitized.xml); no object read was measured. The
+    caller has already confirmed that the names need no quoting.
+    """
+    vsys_node = rules_node_xpath(vsys)[: -len("/rulebase/security/rules")]
+    return f"{vsys_node}/{kind}/entry[@name='{name}']"
+
+
+def running_object_query(
+    vsys: str, kind: str, name: str
+) -> Tuple[Tuple[str, str], ...]:
+    """Return the query that reads one object as it is in force (C1)."""
+    xpath = object_node_xpath(vsys, kind, name)
+    return (("type", "op"), ("cmd", OP_RUNNING_READ.format(xpath=xpath)))
+
+
 # NOT VERIFIED: where the fields of an XML API request travel. The module
 # sends `type`, `action` and `cmd` in the query string of a POST to /api/,
 # with the key in the header X-PAN-KEY (VERIFIED: the key header). The fact

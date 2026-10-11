@@ -439,6 +439,7 @@ class PaloAltoPanosAdapter:
                     positions,
                     plan.activate,
                     planned,
+                    plan.objects,
                 )
             self._require_anchor(call)
             for spec in missing:
@@ -452,7 +453,13 @@ class PaloAltoPanosAdapter:
                 return self._done(call, STATE_STAGED, rule_id=plan.rule.name)
             staged = [step.name for step in call.undo]
             return self._activate(
-                call, [plan.rule], [], plan.rule.name, positions, staged
+                call,
+                [plan.rule],
+                [],
+                plan.rule.name,
+                positions,
+                staged,
+                objects=plan.objects,
             )
 
         request_id = translate.peek_request_id(rule_payload)
@@ -499,6 +506,7 @@ class PaloAltoPanosAdapter:
             if running is not None:
                 call.observed = self._observed(call, running)
                 self._require_match(call, plan.rule, running, "in force")
+                self._require_objects_in_force(call, plan.objects)
                 order = self._rules_in_force(call)
                 self._check_positions(call, order, positions, "in force")
                 return self._done(call, STATE_ENFORCED, rule_id=name)
@@ -508,6 +516,7 @@ class PaloAltoPanosAdapter:
             view = translate.rule_view(candidate)
             call.observed = self._observed(call, view)
             self._require_match(call, plan.rule, view, "staged")
+            self._require_objects_staged(call, plan.objects)
             self._check_staged_positions(call, positions)
             job = self._own_commit_job(call)
             state = STATE_STAGED if job is None else STATE_ACTIVATING
@@ -1513,14 +1522,64 @@ class PaloAltoPanosAdapter:
     # ------------------------------------------------------------------
 
     def _in_force(
-        self, call: _Call, present: Sequence[RuleSpec], absent: Sequence[str]
+        self,
+        call: _Call,
+        present: Sequence[RuleSpec],
+        absent: Sequence[str],
+        objects: Sequence[ObjectSpec] = (),
     ) -> bool:
-        """Tell whether the running configuration holds the plan as asked."""
+        """Tell whether the running configuration holds the plan as asked.
+
+        The rules and also the values of their objects (conformance C1): a
+        rule in force whose address object another administrator changed
+        and committed does not block what the plan asks.
+        """
         for spec in present:
             running = self._read_running(call, spec.name)
             if running is None or self._differences(call, spec, running):
                 return False
-        return all(self._read_running(call, name) is None for name in absent)
+        if not all(self._read_running(call, name) is None for name in absent):
+            return False
+        return all(self._object_in_force_fault(call, spec) is None for spec in objects)
+
+    def _object_in_force_fault(self, call: _Call, spec: ObjectSpec) -> Optional[str]:
+        """Say how an object in force differs from the plan, or None.
+
+        Read with the operational read of 1.3 (C1, assumed xpath). "No such
+        node" for an object of a rule in force means the object is missing.
+        """
+        request = xmlapi.running_object_request(
+            call.settings.vsys, spec.kind, spec.name
+        )
+        verdict, answer, _ = self._xml(call, request)
+        if answer is None or (not verdict.ok and not xmlapi.no_such_node(answer)):
+            raise self._stop(verdict, request.label)
+        entry = xmlapi.parse_running_object(answer, spec.name) if verdict.ok else None
+        if entry is None:
+            return f"object {spec.name} is not in force"
+        if not translate.object_matches(spec, entry):
+            return f"object {spec.name} is in force with another value"
+        return None
+
+    def _require_objects_in_force(
+        self, call: _Call, objects: Sequence[ObjectSpec]
+    ) -> None:
+        """End the call with CONFLICT when an object in force differs (C1)."""
+        for spec in objects:
+            fault = self._object_in_force_fault(call, spec)
+            if fault is not None:
+                raise _conflict(fault)
+
+    def _require_objects_staged(
+        self, call: _Call, objects: Sequence[ObjectSpec]
+    ) -> None:
+        """End the call with CONFLICT when a staged object differs (C1)."""
+        for spec in objects:
+            entry = self._read_object(call, spec.kind, spec.name)
+            if entry is None:
+                raise _conflict(f"object {spec.name} is not in the candidate")
+            if not translate.object_matches(spec, entry):
+                raise _conflict(f"object {spec.name} is staged with another value")
 
     def _read_back(
         self,
@@ -1528,6 +1587,7 @@ class PaloAltoPanosAdapter:
         present: Sequence[RuleSpec],
         absent: Sequence[str],
         positions: Sequence[_Position] = (),
+        objects: Sequence[ObjectSpec] = (),
     ) -> None:
         """Read the result of an activation back and compare it (A.2.6).
 
@@ -1544,6 +1604,7 @@ class PaloAltoPanosAdapter:
             if index == 0:
                 call.observed = self._observed(call, running)
             self._require_match(call, spec, running, "in force")
+        self._require_objects_in_force(call, objects)
         for name in absent:
             if self._read_running(call, name) is not None:
                 detail = f"rule {name} is still in force after the activation"
@@ -1617,6 +1678,7 @@ class PaloAltoPanosAdapter:
         positions: Sequence[_Position],
         activate: bool,
         staged: Sequence[str],
+        objects: Sequence[ObjectSpec] = (),
     ) -> RuleResult:
         """Report a rule that was found as asked; no rule or object is written.
 
@@ -1629,7 +1691,7 @@ class PaloAltoPanosAdapter:
         commit job of the module's administrator runs. A misplaced rule is
         CONFLICT (A.2.14).
         """
-        if self._in_force(call, present, absent):
+        if self._in_force(call, present, absent, objects):
             order = self._rules_in_force(call)
             self._check_positions(call, order, positions, "in force")
             return self._done(
@@ -1638,7 +1700,14 @@ class PaloAltoPanosAdapter:
         self._check_staged_positions(call, positions)
         if activate:
             return self._activate(
-                call, present, absent, rule_id, positions, staged, already_present=True
+                call,
+                present,
+                absent,
+                rule_id,
+                positions,
+                staged,
+                already_present=True,
+                objects=objects,
             )
         job = self._own_commit_job(call)
         state = STATE_STAGED if job is None else STATE_ACTIVATING
@@ -1656,6 +1725,7 @@ class PaloAltoPanosAdapter:
         staged: Sequence[str],
         *,
         already_present: bool = False,
+        objects: Sequence[ObjectSpec] = (),
     ) -> RuleResult:
         """Commit, wait for the job, and read the result back (A.2.6).
 
@@ -1666,7 +1736,7 @@ class PaloAltoPanosAdapter:
         job = self._commit(call, list(staged))
         if job is not None:
             self._await_job(call, job)
-        self._read_back_after(call, job, present, absent, positions)
+        self._read_back_after(call, job, present, absent, positions, objects)
         return self._done(
             call,
             STATE_ENFORCED,
@@ -1682,6 +1752,7 @@ class PaloAltoPanosAdapter:
         present: Sequence[RuleSpec],
         absent: Sequence[str],
         positions: Sequence[_Position] = (),
+        objects: Sequence[ObjectSpec] = (),
     ) -> None:
         """Run the read-back of an activation; a failure names the job.
 
@@ -1695,7 +1766,7 @@ class PaloAltoPanosAdapter:
         """
         call.deadline = call.overall
         try:
-            self._read_back(call, present, absent, positions)
+            self._read_back(call, present, absent, positions, objects)
         except _Abort as stop:
             failure = stop.failure
             if failure.settled:
@@ -1882,7 +1953,14 @@ class PaloAltoPanosAdapter:
             planned = [spec.name for spec in present]
             planned += [spec.name for spec in plan.shared_objects + plan.exempt_objects]
             return self._present(
-                call, present, absent, rule_id, positions, plan.activate, planned
+                call,
+                present,
+                absent,
+                rule_id,
+                positions,
+                plan.activate,
+                planned,
+                plan.shared_objects + plan.exempt_objects,
             )
         # A.4.7: on every call the pass rule must sit directly ahead of the
         # deny rule, and no other allow rule may sit above the deny rule.
@@ -1896,7 +1974,15 @@ class PaloAltoPanosAdapter:
         if not plan.activate:
             return self._done(call, STATE_STAGED, rule_id=rule_id)
         staged = [step.name for step in call.undo]
-        return self._activate(call, present, absent, rule_id, positions, staged)
+        return self._activate(
+            call,
+            present,
+            absent,
+            rule_id,
+            positions,
+            staged,
+            objects=plan.shared_objects + plan.exempt_objects,
+        )
 
     def _settle_pass_rule(
         self,
