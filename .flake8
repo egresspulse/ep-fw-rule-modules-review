@@ -1,0 +1,10 @@
+[flake8]
+max-line-length = 88
+
+# E501 line too long: black decides line length (88). The lines that stay
+#   longer are ones black will not split, such as long string literals.
+#   Enforcing E501 separately would contradict the formatter.
+# E203 whitespace before punctuation: black writes it in slices; PEP 8 and
+#   black disagree, and black is the formatter of this repository.
+extend-ignore = E203, E501
+exclude = .git, __pycache__, venv, .venv
