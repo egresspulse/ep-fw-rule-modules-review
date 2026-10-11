@@ -6,16 +6,25 @@ The function works in two ways at once, so that neither a new field name nor
 an unexpected echo of a secret gets through alone:
 
 1. by value: every secret the call knows (the API key, the password, a key
-   obtained during the call) is replaced wherever it appears, also in its
-   URL-encoded forms;
+   obtained during the call) is replaced wherever it appears, also in the
+   forms a firewall answer or a log line may spell it in: URL-encoded,
+   JSON-escaped (with or without escaped slashes), XML-escaped, and without
+   a white space at its ends;
 2. by name: the value of any field, header, form parameter or XML element
-   whose name marks it as a credential is replaced, whatever it holds.
+   whose name marks it as a credential is replaced, whatever it holds; an
+   XML start tag may carry attributes or spaces.
+
+A text is always redacted whole and cut afterwards (A.8, security finding
+F4): a cut made first can split a secret so that neither its value nor its
+closing tag or quote is left for the two ways above to find.
 """
 
 from __future__ import annotations
 
+import html
+import json
 import re
-from typing import Any, Iterable, List, Mapping
+from typing import Any, Iterable, List, Mapping, Set
 from urllib.parse import quote, quote_plus
 
 MARKER = "***REDACTED***"
@@ -46,20 +55,50 @@ _FORM_PAIR = re.compile(rf"(?i)(?<![A-Za-z0-9_-])({_NAMES})=([^&\s\"'<>]*)")
 _JSON_PAIR = re.compile(rf'(?i)("(?:{_NAMES})"\s*:\s*)"(?:[^"\\]|\\.)*"')
 # Name: value in a header dump.
 _HEADER_PAIR = re.compile(rf"(?im)^(\s*(?:{_NAMES})\s*:\s*)(.+)$")
-# <name>value</name> in an XML answer (the key request answers this way).
-_XML_PAIR = re.compile(rf"(?is)(<({_NAMES})>)(.*?)(</\2>)")
+# <name>value</name> in an XML answer (the key request answers this way); the
+# start tag may carry attributes or spaces, the end tag a space.
+_XML_PAIR = re.compile(rf"(?is)(<({_NAMES})(?:\s[^<>]*)?>)(.*?)(</\2\s*>)")
+
+
+def _spellings(secret: str) -> Set[str]:
+    """Return the spellings of one secret that redaction looks for.
+
+    As sent; URL-encoded (two ways); JSON-escaped, also with "/" escaped as
+    JSON allows; XML-escaped with the named and the numeric references for
+    quotes; and each of these again for the secret without white space at
+    its ends, which an echo of a value with a final line break may drop.
+    """
+    found: Set[str] = set()
+    for value in {secret, secret.strip()}:
+        if not value:
+            continue
+        in_json = json.dumps(value)[1:-1]
+        in_xml = html.escape(value, quote=False)
+        found.update(
+            {
+                value,
+                quote(value, safe=""),
+                quote_plus(value),
+                in_json,
+                in_json.replace("/", "\\/"),
+                in_xml,
+                html.escape(value, quote=True),
+                in_xml.replace('"', "&quot;").replace("'", "&apos;"),
+                in_xml.replace('"', "&#34;").replace("'", "&#39;"),
+            }
+        )
+    return found
 
 
 def _known_forms(secrets: Iterable[str]) -> List[str]:
-    """Return each secret with its URL-encoded forms, longest first.
+    """Return every spelling of every secret, longest first.
 
     Longest first, so that a secret that contains another is replaced whole.
     """
-    forms = set()
+    forms: Set[str] = set()
     for secret in secrets:
-        if not secret:
-            continue
-        forms.update({secret, quote(secret, safe=""), quote_plus(secret)})
+        if secret:
+            forms.update(_spellings(secret))
     return sorted(forms, key=len, reverse=True)
 
 
@@ -99,7 +138,7 @@ def redact(value: Any, secrets: Iterable[str] = ()) -> Any:
         value: a string, bytes, mapping, list or tuple (nested as needed);
             any other value is returned unchanged.
         secrets: the secret values the caller knows; each is removed wherever
-            it appears, also URL-encoded.
+            it appears, in every spelling `_spellings` names.
 
     Returns:
         The same shape with secrets removed. Bytes come back as text and a
@@ -107,3 +146,13 @@ def redact(value: Any, secrets: Iterable[str] = ()) -> Any:
         line or a recording, never for a request.
     """
     return _walk(value, _known_forms(secrets))
+
+
+def redact_and_cut(value: Any, secrets: Iterable[str], limit: int) -> str:
+    """Redact a text whole, then cut it to at most `limit` characters.
+
+    The only way the module shortens a text that may hold a secret: the cut
+    comes after the redaction, never before (A.8).
+    """
+    text = value if isinstance(value, str) else str(redact(value, secrets))
+    return str(redact(text, secrets))[:limit]

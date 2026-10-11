@@ -70,7 +70,7 @@ from .contract import (
     RuleResult,
     VendorResponse,
 )
-from .redact import redact
+from .redact import redact, redact_and_cut
 from .translate import (
     KIND_ADDRESS,
     KIND_SERVICE,
@@ -763,8 +763,9 @@ class PaloAltoPanosAdapter:
         """Keep the last vendor answer, redacted and cut, for the result."""
         text = ""
         if excerpt:
-            raw = reply.body[:EXCERPT_CHARACTERS].decode("utf-8", errors="replace")
-            text = str(redact(raw, call.secrets))
+            # The whole body is redacted before it is cut (A.8, finding F4).
+            raw = reply.body.decode("utf-8", errors="replace")
+            text = redact_and_cut(raw, call.secrets, EXCERPT_CHARACTERS)
         call.last = VendorResponse(reply.status, verdict.vendor_code, text)
 
     def _stop(self, verdict: Verdict, step: str) -> _Abort:

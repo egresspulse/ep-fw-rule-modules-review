@@ -39,7 +39,7 @@ from .classify import (
     FAILURE_TLS,
     FAILURE_UNREACHABLE,
 )
-from .redact import redact
+from .redact import redact, redact_and_cut
 
 LOGGER_NAME = "palo_alto_panos"
 
@@ -58,6 +58,9 @@ MIN_ATTEMPT_SECONDS = 0.25
 # callers classify as VENDOR_ERROR. It bounds memory against a faulty peer.
 MAX_BODY_BYTES = 64 * 1024 * 1024
 _READ_CHUNK_BYTES = 64 * 1024
+
+# The longest response body a DEBUG log line carries, after redaction.
+DEBUG_BODY_CHARACTERS = 4096
 
 # TLS 1.3 only, with no option (OD-TLS, decided by the Client on 2026-10-11).
 # PAN-OS 11.1.15 negotiates TLS 1.3 on its management interface (VERIFIED
@@ -501,7 +504,12 @@ class Transport:
             debug["target"] = request.target()
             debug["request_body"] = request.json_body or dict(request.form or ())
             if isinstance(outcome, WireResponse):
-                debug["response_body"] = outcome.body[:4096]
+                # Redacted whole, then cut (A.8, security finding F4).
+                debug["response_body"] = redact_and_cut(
+                    outcome.body.decode("utf-8", errors="replace"),
+                    self._secrets,
+                    DEBUG_BODY_CHARACTERS,
+                )
             self._logger.debug(json.dumps(redact(debug, self._secrets), sort_keys=True))
 
 
