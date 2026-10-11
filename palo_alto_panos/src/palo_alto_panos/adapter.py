@@ -722,6 +722,22 @@ class PaloAltoPanosAdapter:
                 _Failure(faults[0][0], False, detail, activation_id=job, settled=True)
             )
 
+    def _own_write_differences(self, call: _Call, running: RuleView) -> str:
+        """Name the fields in which a rule differs from the module's write."""
+        action = running.action
+        if action not in (assumptions.RULE_ACTION_DROP, assumptions.RULE_ACTION_ALLOW):
+            action = assumptions.RULE_ACTION_DROP
+        spec = RuleSpec(
+            name=running.name,
+            sources=running.sources,
+            destinations=running.destinations,
+            services=running.services,
+            action=action,
+            description="",
+        )
+        expected = translate.expected_view(call.settings, spec)
+        return "/".join(translate.rule_differences(expected, running))
+
     def _batch_faults(
         self, call: _Call, staged: Sequence[RuleView], order: Sequence[RuleView]
     ) -> List[Tuple[str, str, str]]:
@@ -746,6 +762,18 @@ class PaloAltoPanosAdapter:
             if differing:
                 faults.append(
                     (CONFLICT, rule.name, "differs in " + "/".join(differing))
+                )
+                continue
+            # Conformance R2-C1 (OD-ACTIVATE, M2): candidate and running may
+            # agree on a rule a person narrowed or switched off in both. The
+            # rule in force is also compared with what the module itself
+            # writes for its names: zones of the context, any application
+            # and user, no negation, no schedule, enabled, drop (or allow,
+            # for the pass rule of a provider block).
+            own = self._own_write_differences(call, running)
+            if own:
+                faults.append(
+                    (CONFLICT, rule.name, "differs from the module's rule in " + own)
                 )
                 continue
             index = index_of[rule.name]
