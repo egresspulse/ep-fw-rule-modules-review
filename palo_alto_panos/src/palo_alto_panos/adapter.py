@@ -31,6 +31,7 @@ import ipaddress
 import json
 import logging
 import math
+import re
 import secrets
 import ssl
 import time
@@ -1122,7 +1123,9 @@ class PaloAltoPanosAdapter:
             # The whole body is redacted before it is cut (A.8, finding F4).
             raw = reply.body.decode("utf-8", errors="replace")
             text = redact_and_cut(raw, call.secrets, EXCERPT_CHARACTERS)
-        call.last = VendorResponse(reply.status, verdict.vendor_code, text)
+        call.last = VendorResponse(
+            reply.status, _vendor_code(verdict.vendor_code), text
+        )
 
     def _observed(self, call: _Call, view: RuleView) -> ObservedRule:
         """Return a rule as read, its strings redacted and bounded (OD-SIZE)."""
@@ -1980,6 +1983,19 @@ def _returned(value: _Returned, call: _Call) -> _Returned:
             if isinstance(getattr(value, name), (str, list))
         }
         return cast(_Returned, dataclasses.replace(value, **changes))
+    return value
+
+
+# A vendor code the module returns: digits only (security item S-N5). Any
+# other value of a code field (text, an echoed key, a structure) is not
+# returned at all, instead of being cut or redacted.
+_VENDOR_CODE = re.compile(r"^[0-9]{1,9}$")
+
+
+def _vendor_code(value: Optional[str]) -> Optional[str]:
+    """Return a vendor code that is a short number, else None."""
+    if value is None or not _VENDOR_CODE.fullmatch(value):
+        return None
     return value
 
 

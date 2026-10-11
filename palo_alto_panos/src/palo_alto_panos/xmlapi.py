@@ -41,6 +41,7 @@ _FORBIDDEN_DECLARATION = re.compile(r"<!\s*(DOCTYPE|ENTITY)", re.IGNORECASE)
 # An answer must begin with '<' after optional white space (OD-XML). A byte
 # order mark is not white space and is refused with everything else.
 _STARTS_LIKE_XML = re.compile(r"[ \t\r\n]*<")
+_JOB_ID = re.compile(r"^[0-9]{1,20}$")
 
 # An answer over the ceiling of OD-SIZE is refused unparsed. The transport
 # refuses it first; this keeps the parser safe when used on its own.
@@ -223,9 +224,24 @@ def extract_key(answer: XmlAnswer) -> Optional[str]:
     return _child_text(answer.root, "./result/key")
 
 
+def _job_id(value: Optional[str]) -> Optional[str]:
+    """Return a job id that is a number of at most 20 digits, else None.
+
+    A job id is returned to the caller as `activation_id` and sent back in a
+    command; anything but digits is not a job id (security item S-N5).
+    """
+    if value is None or not _JOB_ID.fullmatch(value):
+        return None
+    return value
+
+
 def extract_job_id(answer: XmlAnswer) -> Optional[str]:
-    """Return the job id of a commit answer, or None when it holds none."""
-    return _child_text(answer.root, "./result/job")
+    """Return the job id of a commit answer, or None when it holds none.
+
+    An id that is not a number counts as none: the commit was then
+    "accepted without a job id".
+    """
+    return _job_id(_child_text(answer.root, "./result/job"))
 
 
 def nothing_to_commit(answer: XmlAnswer) -> bool:
@@ -243,8 +259,8 @@ def _child_text(element: ET.Element, path: str) -> Optional[str]:
 
 
 def _job_view(job: ET.Element) -> Optional[JobView]:
-    """Read one `job` element; None when it has no id."""
-    job_id = _child_text(job, "id")
+    """Read one `job` element; None when it has no id, or one not a number."""
+    job_id = _job_id(_child_text(job, "id"))
     if job_id is None:
         return None
     details = " ".join(
