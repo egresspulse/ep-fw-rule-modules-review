@@ -35,7 +35,7 @@ from support import BASE_URL, FAKE_API_KEY, FAKE_CA_PEM, fake_resolver
 from palo_alto_panos.transport import WireResponse
 
 WIDE_KEY = "FAKE-WIDE-KEY-not-a-real-key"
-RUN_ID = "20261011120000-0a1b2c"
+RUN_ID = "20261011120000-0a1b"
 PREFIX = "EP-ACCEPT-" + RUN_ID
 
 
@@ -166,6 +166,27 @@ def test_p4_placement(lab: Bench) -> None:
 def test_p5_shared_object_stays(lab: Bench) -> None:
     """P5."""
     scenarios.p5_shared_object_stays(lab)
+
+
+@pytest.mark.parametrize("edit", ["destination", "application", "disabled"])
+def test_scenario_3_edited_copy(lab: Bench, edit: str) -> None:
+    """Scenario 3, edited copies (C10)."""
+    scenarios.scenario_3_edited_copy(lab, edit)
+
+
+def test_p5_object_of_an_unmanaged_rule_stays(lab: Bench) -> None:
+    """P5, A.4.5 (C10)."""
+    scenarios.p5_object_of_an_unmanaged_rule_stays(lab)
+
+
+def test_p5_missing_vsys_is_never_absent(lab: Bench) -> None:
+    """P5 (C10)."""
+    scenarios.p5_missing_vsys_is_never_absent(lab)
+
+
+def test_p8_another_administrators_change_stays_staged(lab: Bench) -> None:
+    """P8 (C10)."""
+    scenarios.p8_another_administrators_change_stays_staged(lab)
 
 
 def test_p6_deleted_by_hand(lab: Bench) -> None:
@@ -388,8 +409,8 @@ def test_run_id_is_utc_time_and_random_hex() -> None:
     run_id = new_run_id()
     stamp, token = run_id.split("-")
     assert len(stamp) == 14 and stamp.isdigit()
-    assert len(token) == 6 and int(token, 16) >= 0
-    assert len("EP-ACCEPT-" + run_id) <= 32
+    assert len(token) == 4 and int(token, 16) >= 0
+    assert len("EP-ACCEPT-" + run_id + "-m") <= 32
     assert new_run_id() != new_run_id()
 
 

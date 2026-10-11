@@ -143,6 +143,27 @@ def test_p5_shared_object_stays(bench: Bench) -> None:
     scenarios.p5_shared_object_stays(bench)
 
 
+@pytest.mark.parametrize("edit", ["destination", "application", "disabled"])
+def test_scenario_3_edited_copy(bench: Bench, edit: str) -> None:
+    """3 (P3, C10): another destination, one application, switched off."""
+    scenarios.scenario_3_edited_copy(bench, edit)
+
+
+def test_p5_object_of_an_unmanaged_rule_stays(bench: Bench) -> None:
+    """P5, A.4.5 (C10): an object a rule outside the prefix uses stays."""
+    scenarios.p5_object_of_an_unmanaged_rule_stays(bench)
+
+
+def test_p5_missing_vsys_is_never_absent(bench: Bench) -> None:
+    """P5 (C10): a vsys that does not exist."""
+    scenarios.p5_missing_vsys_is_never_absent(bench)
+
+
+def test_p8_another_administrators_change_stays_staged(bench: Bench) -> None:
+    """P8 (C10): the second administrator's uncommitted change."""
+    scenarios.p8_another_administrators_change_stays_staged(bench)
+
+
 def test_p6_deleted_by_hand(bench: Bench) -> None:
     """P6: deleted by another administrator, then absent."""
     scenarios.p6_deleted_by_hand(bench)

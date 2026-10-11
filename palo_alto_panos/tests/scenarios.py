@@ -13,6 +13,7 @@ made in a `finally` (the session clean-up of the bench is the safety net).
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 from typing import Any, Dict, Iterable, List, Tuple
@@ -20,6 +21,7 @@ from typing import Any, Dict, Iterable, List, Tuple
 from bench import Bench, BenchError, Seen, strip_run
 
 from palo_alto_panos import ObservedRule
+from palo_alto_panos.redact import _spellings
 from palo_alto_panos.transport import LOGGER_NAME, WireFailure
 
 UNREACHABLE = WireFailure("unreachable", "fault injected by the test", False)
@@ -92,6 +94,14 @@ def health_check_reads(bench: Bench) -> None:
     expect(result, succeeded=True, retryable=False, error_class=None)
     assert bench.recorder.writes() == []
     assert result.software_version, "the software version was not read"
+    assert _node_read_recorded(bench), "health_check sent no rulebase node read"
+
+
+def _node_read_recorded(bench: Bench) -> bool:
+    """Tell whether the recording holds the read of the rulebase node."""
+    return any(
+        seen.is_op("/rulebase/security/rules</xpath>") for seen in bench.recorder.seen
+    )
 
 
 def scenario_1_add_block(bench: Bench) -> None:
@@ -209,6 +219,32 @@ def scenario_3_narrowed_copy(bench: Bench) -> None:
         bench.second.replace_rule(entry)
         bench.second_commit()
         _conflicts(bench, payload, "from")
+    finally:
+        remove_quietly(bench, name)
+
+
+# P3 (conformance C10): copies another administrator edited in other ways.
+P3_EDITS: Dict[str, Tuple[Dict[str, Any], str]] = {
+    "destination": ({"destination": {"member": ["203.0.113.9"]}}, "destination"),
+    "application": ({"application": {"member": ["ssl"]}}, "application"),
+    "disabled": ({"disabled": "yes"}, "disabled"),
+}
+
+
+def scenario_3_edited_copy(bench: Bench, edit: str) -> None:
+    """3c (C10): another destination, one application, or switched off."""
+    fields, named = P3_EDITS[edit]
+    payload = bench.block(f"s3{edit[:3]}")
+    name = payload["rule_name"]
+    try:
+        first = bench.adapter.apply_block_rule(bench.context(), payload)
+        expect(first, succeeded=True, state="enforced")
+        entry = bench.second.candidate("rule", name)
+        assert entry is not None
+        entry.update(fields)
+        bench.second.replace_rule(entry)
+        bench.second_commit()
+        _conflicts(bench, payload, named)
     finally:
         remove_quietly(bench, name)
 
@@ -439,6 +475,85 @@ def p5_shared_object_stays(bench: Bench) -> None:
         remove_quietly(bench, second["rule_name"])
 
 
+def p5_object_of_an_unmanaged_rule_stays(bench: Bench) -> None:
+    """P5, A.4.5 (C10): an object a rule outside the managed prefix uses.
+
+    The context's managed prefix is the run prefix plus "-m"; the other rule
+    carries the run prefix only (so the bench may still clean it up) and is
+    therefore not managed. Removing the block leaves the object in place.
+    """
+    managed = bench.settings.prefix + "-m"
+    ctx = bench.context(managed_prefix=managed)
+    payload = bench.block("m-p5o")
+    foreign = bench.name("p5o", "foreign")
+    shared = payload["source"]["object_name"]
+    try:
+        expect(bench.adapter.apply_block_rule(ctx, payload), state="enforced")
+        bench.second.create_rule(
+            {
+                "@name": foreign,
+                "from": {"member": ["any"]},
+                "to": {"member": ["any"]},
+                "source": {"member": [shared]},
+                "destination": {"member": ["any"]},
+                "application": {"member": ["any"]},
+                "service": {"member": ["application-default"]},
+                "action": "deny",
+                "disabled": "yes",
+            }
+        )
+        bench.second_commit()
+        removed = bench.adapter.remove_block_rule(ctx, payload["rule_name"])
+        expect(removed, succeeded=True, state="absent", error_class=None)
+        assert bench.own.candidate("address", shared) is not None
+        assert shared in bench.own.running_names("address")
+    finally:
+        remove_quietly(bench, payload["rule_name"])
+        bench.second.delete("rule", foreign)
+        bench.second_commit()
+
+
+def p5_missing_vsys_is_never_absent(bench: Bench) -> None:
+    """P5 (C10): with a vsys that does not exist, nothing reads as absent."""
+    ctx = bench.context(options={"vsys": "vsys9"})
+    payload = bench.block("p5v")
+    for result in (
+        bench.adapter.verify_status(ctx, payload),
+        bench.adapter.remove_block_rule(ctx, payload["rule_name"]),
+    ):
+        assert result.succeeded is False
+        assert result.state != "absent"
+    assert bench.recorder.writes() == []
+
+
+def p8_another_administrators_change_stays_staged(bench: Bench) -> None:
+    """P8 (C10): a block is enforced; the other change stays uncommitted."""
+    other = bench.name("p8", "other")
+    payload = bench.block("p8")
+    bench.second.create_rule(
+        {
+            "@name": other,
+            "from": {"member": ["any"]},
+            "to": {"member": ["any"]},
+            "source": {"member": ["any"]},
+            "destination": {"member": ["any"]},
+            "application": {"member": ["any"]},
+            "service": {"member": ["application-default"]},
+            "action": "deny",
+            "disabled": "yes",
+        }
+    )
+    try:
+        result = bench.adapter.apply_block_rule(bench.context(), payload)
+        expect(result, succeeded=True, state="enforced")
+        assert bench.own.candidate("rule", other) is not None
+        assert other not in running_order(bench)
+    finally:
+        remove_quietly(bench, payload["rule_name"])
+        bench.second.delete("rule", other)
+        bench.second_commit()
+
+
 def p6_deleted_by_hand(bench: Bench) -> None:
     """P6: a rule another administrator deleted and committed is absent."""
     payload, ctx = bench.block("p6"), bench.context()
@@ -632,6 +747,10 @@ def p14_read_back_refused(bench: Bench) -> None:
         assert name in running_order(bench)
         verified = bench.adapter.verify_status(ctx, payload)
         expect(verified, succeeded=True, state="enforced", error_class=None)
+        bench.recorder.forget()
+        health = bench.adapter.health_check(ctx)
+        expect(health, succeeded=True, error_class=None)
+        assert _node_read_recorded(bench), "health_check sent no node read (D2)"
     finally:
         remove_quietly(bench, name)
 
@@ -664,7 +783,7 @@ class _Lines(logging.Handler):
 
 
 def p12_no_key_in_debug_lines(bench: Bench) -> None:
-    """P12, A.8: no debug line of an apply and a remove holds either key.
+    """P12, A.8 (C10): no key, in any A.8 spelling, in lines, result or recording.
 
     The lines are kept in memory and never printed; a failure names only
     which key leaked.
@@ -684,10 +803,19 @@ def p12_no_key_in_debug_lines(bench: Bench) -> None:
         logger.setLevel(old_level)
     expect(applied, succeeded=True, state="enforced")
     assert handler.lines, "the module wrote no debug line"
-    text = "\n".join(handler.lines)
+    places = {
+        "log lines": "\n".join(handler.lines),
+        "result": json.dumps(applied.to_dict()),
+        "recording": json.dumps(bench.recorder.exchanges),
+    }
     keys = (("narrow", settings.key), ("wide", settings.wide_key))
-    leaked = [label for label, key in keys if key in text]
-    assert leaked == [], f"a key reached a log line: {leaked}"
+    leaked = [
+        f"{label} key in {where}"
+        for label, key in keys
+        for where, text in places.items()
+        if any(form in text for form in _spellings(key))
+    ]
+    assert leaked == [], f"a key reached: {leaked}"
 
 
 def p13_scope(bench: Bench) -> None:

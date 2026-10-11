@@ -110,9 +110,13 @@ OPTIONAL_VARIABLES = (
 
 
 def new_run_id(now: Optional[datetime] = None, token: Optional[str] = None) -> str:
-    """Return a run id: the UTC time to the second and six random hex digits."""
+    """Return a run id: the UTC time to the second and four random hex digits.
+
+    The run prefix `EP-ACCEPT-<run id>` is then 29 characters, which leaves
+    room under the 32 of `managed_prefix` for the narrower prefix of P5.
+    """
     moment = now or datetime.now(timezone.utc)
-    return f"{moment:%Y%m%d%H%M%S}-{token or secrets.token_hex(3)}"
+    return f"{moment:%Y%m%d%H%M%S}-{token or secrets.token_hex(2)}"
 
 
 def settings_from_environment(
@@ -521,6 +525,15 @@ class Client:
         status, _ = self._rest("PUT", "rule", name, body={"entry": [kept]})
         if status != 200:
             raise BenchError(f"replace of rule {name}: HTTP {status}")
+
+    def create_rule(self, entry: Dict[str, Any]) -> None:
+        """Create one rule of this run in the candidate, at the bottom."""
+        name = str(entry["@name"])
+        self._guard(name)
+        body = dict(entry, **{"@location": "vsys", "@vsys": self._settings.vsys})
+        status, _ = self._rest("POST", "rule", name, body={"entry": [body]})
+        if status != 200:
+            raise BenchError(f"create of rule {name}: HTTP {status}")
 
     def move_rule(self, name: str, where: str, anchor: str = "") -> None:
         """Move one rule of this run in the candidate."""
