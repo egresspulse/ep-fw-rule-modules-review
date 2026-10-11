@@ -10,7 +10,7 @@ The recordings are synthetic: no firewall produced them.
 from __future__ import annotations
 
 import json
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
 import support
@@ -465,20 +465,44 @@ def test_activate_with_nothing_staged_is_success() -> None:
     assert result.activation_id is None
 
 
+class SwitchWire:
+    """A wire whose recording can be replaced between two calls."""
+
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+
+    def send(
+        self,
+        url: str,
+        method: str,
+        headers: Dict[str, str],
+        body: Optional[bytes],
+        timeout: float,
+    ) -> Any:
+        """Pass the request to the current recording."""
+        return self.inner.send(url, method, headers, body, timeout)
+
+
 def test_close_sends_nothing_and_drops_the_held_key() -> None:
-    """A.4.10: no request, safe twice; the next call signs in again."""
-    wire = ReplayWire("authenticate.json", api_key=None)
+    """A.4.10: no request, safe twice; the next call signs in again.
+
+    Conformance finding 18: the pilot test passed with a `close()` that did
+    nothing. After `close`, the adapter is given the sign-in recording, so
+    the next call must begin with a keygen request; a key still held would
+    send the health check's REST list first, which the recording refuses.
+    """
+    first = ReplayWire("authenticate.json", api_key=None)
+    wire = SwitchWire(first)
     adapter = adapter_with(wire)
-    adapter.authenticate(password_context())
+    assert adapter.authenticate(password_context()).succeeded is True
+    first.assert_finished()
     adapter.close(password_context())
     adapter.close(password_context())
-    wire.assert_finished()
+    assert len(first.sent) == 1
     again = ReplayWire("authenticate.json", api_key=None)
-    second = adapter_with(again)
-    second.close(password_context())
-    again_result = second.authenticate(password_context())
-    assert again_result.succeeded is True
-    # The first adapter holds no key any more: its next call must sign in,
-    # which the exhausted recording refuses.
-    with pytest.raises(AssertionError):
-        adapter.verify_status(password_context(), block_payload())
+    wire.inner = again
+    with pytest.raises(AssertionError, match="request 2: not in the recording"):
+        adapter.health_check(password_context())
+    method, url, _, _ = again.sent[0]
+    assert (method, url.split("?")[0]) == ("POST", support.BASE_URL + "/api/")
+    assert again.position == 1
