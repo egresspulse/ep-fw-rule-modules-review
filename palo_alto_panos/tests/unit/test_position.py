@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
+import pytest
+
 from fakefw import ADMIN, OTHER_ADMIN, FakeFirewall, allow_rule
 from support import (
     RULE,
@@ -170,8 +172,10 @@ def test_may_allow_same_traffic_reads_only_the_rules_own_fields() -> None:
     assert translate.may_allow_same_traffic(_view(), traffic) is True
     assert translate.may_allow_same_traffic(_view(action="deny"), traffic) is False
     assert translate.may_allow_same_traffic(_view(disabled="yes"), traffic) is False
-    disjoint = _view(source={"member": ["192.168.1.0/24", "10.9.9.9"]})
+    disjoint = _view(source={"member": ["192.168.1.0/24", "10.9.9.9/32"]})
     assert translate.may_allow_same_traffic(disjoint, traffic) is False
+    ipv6 = _view(source={"member": ["2001:db8::1", "2001:db8::5-2001:db8::9"]})
+    assert translate.may_allow_same_traffic(ipv6, traffic) is False
     overlapping = _view(source={"member": ["10.0.0.0/8"]})
     assert translate.may_allow_same_traffic(overlapping, traffic) is True
     ranged = _view(source={"member": ["10.0.1.1-10.0.1.20"]})
@@ -188,3 +192,14 @@ def test_may_allow_same_traffic_reads_only_the_rules_own_fields() -> None:
     assert translate.may_allow_same_traffic(https, traffic) is True
     app_default = _view(service={"member": ["application-default"]})
     assert translate.may_allow_same_traffic(app_default, traffic) is True
+
+
+@pytest.mark.parametrize("member", ["10.9.9.9", "192.168.1.1-192.168.1.20"])
+def test_bare_ipv4_member_may_be_an_object_name(member: str) -> None:
+    """C6: "10.9.9.9" may name an object holding anything: a possible match.
+
+    The pilot read it as the address written out and cleared an allow rule
+    above the block whose object of that name held the blocked source.
+    """
+    rule = _view(source={"member": [member]})
+    assert translate.may_allow_same_traffic(rule, _traffic()) is True

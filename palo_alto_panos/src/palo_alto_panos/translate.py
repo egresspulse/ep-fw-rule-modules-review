@@ -1211,9 +1211,15 @@ def rule_traffic(view: RuleView) -> Traffic:
 def _literal_networks(member: str) -> Optional[List[Network]]:
     """Return the addresses a literal member names, or None for a name.
 
-    A rule member may be an address written out: one address, a network in
-    prefix notation, or a range "first-last".
+    A rule member may be an address written out: a network in prefix
+    notation, an IPv6 address, or a range "first-last". Conformance C6: a
+    member counts as written out only when it holds "/" or ":", because a
+    bare IPv4 address ("10.9.9.9") or an IPv4 range is also a valid object
+    name, and an object of that name may hold anything; such a member counts
+    as a possible match.
     """
+    if "/" not in member and ":" not in member:
+        return None
     try:
         return [ipaddress.ip_network(member, strict=False)]
     except ValueError:
