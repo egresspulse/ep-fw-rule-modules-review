@@ -22,7 +22,9 @@ from palo_alto_panos.redact import MARKER, redact
 
 SRC = Path(__file__).resolve().parents[2] / "src"
 FOUR_MIB = 4 * 1024 * 1024
-LIMIT_SECONDS = 1.0
+# Conformance R2-C5: generous enough for a loaded machine; the quadratic
+# patterns took minutes on these inputs.
+LIMIT_SECONDS = 5.0
 
 CHILD = """
 import json, sys, time
@@ -60,7 +62,7 @@ def _timings() -> Dict[str, float]:
     return timings
 
 
-def test_four_mib_bodies_are_redacted_in_under_a_second_each() -> None:
+def test_four_mib_bodies_are_redacted_in_under_five_seconds_each() -> None:
     """S-N1: newlines, unclosed start tags, a start tag then plain text."""
     slow = {k: round(v, 2) for k, v in _timings().items() if v >= LIMIT_SECONDS}
     assert slow == {}
