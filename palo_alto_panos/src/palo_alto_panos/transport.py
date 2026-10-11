@@ -58,17 +58,10 @@ MIN_ATTEMPT_SECONDS = 0.25
 MAX_BODY_BYTES = 64 * 1024 * 1024
 _READ_CHUNK_BYTES = 64 * 1024
 
-# The protocol floors the context may select. 1.3 is the house floor and the
-# default. 1.2 exists only because nobody has confirmed that the management
-# interface of every supported PAN-OS release negotiates 1.3.
-TLS_FLOORS: Dict[str, ssl.TLSVersion] = {
-    "1.3": ssl.TLSVersion.TLSv1_3,
-    "1.2": ssl.TLSVersion.TLSv1_2,
-}
-DEFAULT_TLS_FLOOR = "1.3"
-# With the 1.2 floor only forward-secret AEAD suites are offered: no CBC
-# mode, no static RSA key exchange. TLS 1.3 suites are AEAD by definition.
-_TLS12_CIPHERS = "ECDHE+AESGCM:ECDHE+CHACHA20"
+# TLS 1.3 only, with no option (OD-TLS, decided by the Client on 2026-10-11).
+# PAN-OS 11.1.15 negotiates TLS 1.3 on its management interface (VERIFIED
+# 2026-10-09). A firewall that cannot negotiate it is error class TLS.
+TLS_VERSION = ssl.TLSVersion.TLSv1_3
 
 # What reading a `Retry-After` date can raise.
 _NOT_A_DATE = (TypeError, ValueError, OverflowError, OSError)
@@ -153,30 +146,28 @@ class Wire(Protocol):
         ...
 
 
-def build_tls_context(ca_pem: str, floor: str = DEFAULT_TLS_FLOOR) -> ssl.SSLContext:
+def build_tls_context(ca_pem: str) -> ssl.SSLContext:
     """Build the TLS client context for one firewall.
 
     Parameters:
         ca_pem: the CA bundle of the connection context, PEM text.
-        floor: the lowest protocol version to accept, a key of `TLS_FLOORS`.
 
     Returns:
         A context that trusts the given bundle only (the system trust store
         is not loaded), verifies the certificate chain and the host name, and
-        refuses every protocol version below the floor.
+        speaks TLS 1.3 and nothing else (A.2.12, OD-TLS). There is no
+        parameter that lowers the version or turns verification off.
 
     Raises:
         ssl.SSLError: `ca_pem` holds no certificate the library can load.
-        KeyError: `floor` is not a key of `TLS_FLOORS`.
     """
     # With `cadata` given, create_default_context loads that bundle and does
     # not load the system trust store.
     context = ssl.create_default_context(cadata=ca_pem)
     context.check_hostname = True
     context.verify_mode = ssl.CERT_REQUIRED
-    context.minimum_version = TLS_FLOORS[floor]
-    if floor != DEFAULT_TLS_FLOOR:
-        context.set_ciphers(_TLS12_CIPHERS)
+    context.minimum_version = TLS_VERSION
+    context.maximum_version = TLS_VERSION
     return context
 
 
@@ -208,8 +199,9 @@ class UrllibWire:
     error handler and is returned as an answer, never followed.
     """
 
-    def __init__(self, ca_pem: str, tls_floor: str = DEFAULT_TLS_FLOOR) -> None:
-        context = build_tls_context(ca_pem, tls_floor)
+    def __init__(self, ca_pem: str) -> None:
+        """Build the opener for one CA bundle (see `build_tls_context`)."""
+        context = build_tls_context(ca_pem)
         self._opener = urllib.request.OpenerDirector()
         self.handlers: Tuple[urllib.request.BaseHandler, ...] = (
             urllib.request.HTTPSHandler(context=context),

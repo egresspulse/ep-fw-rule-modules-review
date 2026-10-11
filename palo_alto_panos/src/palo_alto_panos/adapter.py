@@ -112,7 +112,7 @@ EXCERPT_CHARACTERS = 300
 _NOT_JSON = (UnicodeDecodeError, json.JSONDecodeError, RecursionError)
 KEY_HEADER = "X-PAN-KEY"
 
-WireFactory = Callable[[str, str], Wire]
+WireFactory = Callable[[str], Wire]
 
 
 @dataclass(frozen=True)
@@ -177,8 +177,8 @@ class PaloAltoPanosAdapter:
         """Create an adapter.
 
         Parameters:
-            wire_factory: builds the network seam from a CA bundle and a TLS
-                floor; tests pass one that replays recorded exchanges.
+            wire_factory: builds the network seam from a CA bundle; tests
+                pass one that replays recorded exchanges.
             clock: a monotonic clock, injected so tests control time.
             sleep: waits between retries and job reads.
             jitter: draws a wait between two bounds; the default uses the
@@ -465,7 +465,7 @@ class PaloAltoPanosAdapter:
         call_id = request_id or _context_request_id(ctx) or str(uuid.uuid4())
         try:
             settings = translate.settings_from_context(ctx)
-            wire = self._wire_factory(settings.ca_pem, settings.tls_floor)
+            wire = self._wire_factory(settings.ca_pem)
         except ValidationFailure as refused:
             return _refused(call_id, refused.detail)
         except ssl.SSLError:

@@ -202,17 +202,12 @@ def test_closed_port_is_unreachable_and_provably_unsent(lab: Lab) -> None:
     assert (outcome.kind, outcome.sent) == ("unreachable", False)
 
 
-def test_default_floor_refuses_a_server_limited_to_tls_1_2(old_lab: Lab) -> None:
-    """The house floor: no TLS 1.2 unless the context asks for it."""
+def test_server_limited_to_tls_1_2_is_refused(old_lab: Lab) -> None:
+    """OD-TLS: a server that cannot speak TLS 1.3 is a TLS failure.
+
+    No request reaches the server: the handshake fails first.
+    """
     outcome = UrllibWire(old_lab.ca_pem).send(old_lab.url("/ok"), "GET", {}, None, 5.0)
     assert isinstance(outcome, WireFailure)
     assert outcome.kind == "tls"
     assert Handler.seen == []
-
-
-def test_lowered_floor_reaches_a_server_limited_to_tls_1_2(old_lab: Lab) -> None:
-    """`tls_min_version: 1.2` still verifies and uses an AEAD suite."""
-    wire = UrllibWire(old_lab.ca_pem, "1.2")
-    outcome = wire.send(old_lab.url("/ok"), "GET", {}, None, 5.0)
-    assert isinstance(outcome, WireResponse)
-    assert outcome.status == 200

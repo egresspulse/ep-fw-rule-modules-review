@@ -27,7 +27,7 @@ from .contract import (
     ManagedRule,
     ObservedRule,
 )
-from .transport import DEFAULT_TLS_FLOOR, TLS_FLOORS, HttpRequest, Pairs
+from .transport import HttpRequest, Pairs
 
 # Documented by the vendor's REST examples.
 ADDRESS_RESOURCE = "Objects/Addresses"
@@ -51,7 +51,6 @@ VENDOR_OPTION_KEYS = frozenset(
         "to_zones",
         "log_setting",
         "commit_admin",
-        "tls_min_version",
     }
 )
 BLOCK_PAYLOAD_KEYS = frozenset(
@@ -108,7 +107,6 @@ class Settings:
 
     base_url: str
     ca_pem: str = field(repr=False)
-    tls_floor: str
     prefix: str
     deadline_seconds: float
     credential_kind: str
@@ -349,9 +347,6 @@ def settings_from_context(ctx: Context) -> Settings:
         not isinstance(commit_admin, str) or not _ADMIN.match(commit_admin)
     ):
         raise ValidationFailure("vendor_options.commit_admin is not a valid name")
-    tls_floor = options.get("tls_min_version", DEFAULT_TLS_FLOOR)
-    if not isinstance(tls_floor, str) or tls_floor not in TLS_FLOORS:
-        raise ValidationFailure("vendor_options.tls_min_version must be 1.3 or 1.2")
     mode = ctx.placement.mode
     anchor: Optional[str] = None
     if mode == "before":
@@ -361,7 +356,6 @@ def settings_from_context(ctx: Context) -> Settings:
     return Settings(
         base_url=base_url,
         ca_pem=ctx.ca_pem,
-        tls_floor=tls_floor,
         prefix=prefix,
         deadline_seconds=_deadline(ctx.deadline_seconds),
         credential_kind=kind,

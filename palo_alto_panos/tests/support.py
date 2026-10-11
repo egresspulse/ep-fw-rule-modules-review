@@ -30,6 +30,22 @@ FAKE_CA_PEM = (
     "-----BEGIN CERTIFICATE-----\nRkFLRS1ub3QtYS1jZXJ0aWZpY2F0ZQ==\n"
     "-----END CERTIFICATE-----\n"
 )
+# A real certificate with no use: a self-signed CA made once for these tests,
+# whose private key was deleted when it was made. Tests that need the TLS
+# library to load a bundle use it; nothing ever connects with it.
+LOADABLE_CA_PEM = (
+    "-----BEGIN CERTIFICATE-----\n"
+    "MIIBgzCCASmgAwIBAgIUNFyC0fJHjhBzWqOx9MEUfCGo14EwCgYIKoZIzj0EAwIw\n"
+    "FzEVMBMGA1UEAwwMdGVzdC1vbmx5LWNhMB4XDTI2MTAxMTE4NDc1NVoXDTM2MTAw\n"
+    "ODE4NDc1NVowFzEVMBMGA1UEAwwMdGVzdC1vbmx5LWNhMFkwEwYHKoZIzj0CAQYI\n"
+    "KoZIzj0DAQcDQgAEngz1ZOmfa3DbkV3dZDIXz7bnzzsc4m2q2LMZqLc4p5euIL3i\n"
+    "Mdh/8GhkbQE/n/5lYirLXKOdmT6UXYZ/t0jHqqNTMFEwHQYDVR0OBBYEFJ0LiEEA\n"
+    "ZIVESDVund8u4eRpuPq3MB8GA1UdIwQYMBaAFJ0LiEEAZIVESDVund8u4eRpuPq3\n"
+    "MA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSAAwRQIgazDadyN3zk8bAuSQ\n"
+    "O/aO/xbgTh+pXuAYSX/xc7sRB0kCIQDXUcDDAr3mlc18T/PmCvfNk2SH5fSK3aiT\n"
+    "cFvKAn0JvA==\n"
+    "-----END CERTIFICATE-----\n"
+)
 REQUEST_ID = "11111111-2222-4333-8444-555555555555"
 
 RULE = "EP-10-0-1-10-t1-a1b2c3d4"
@@ -323,7 +339,7 @@ def adapter_with(wire: Any, clock: Optional[FakeClock] = None) -> PaloAltoPanosA
     """
     clock = clock or FakeClock()
     return PaloAltoPanosAdapter(
-        lambda ca_pem, floor: wire,
+        lambda ca_pem: wire,
         clock=clock,
         sleep=clock.sleep,
         jitter=lambda low, high: high,

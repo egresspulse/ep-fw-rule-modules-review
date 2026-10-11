@@ -59,7 +59,6 @@ def test_defaults_of_the_context() -> None:
     assert found.to_zones == ("any",)
     assert found.log_setting is None
     assert found.placement_mode == "top"
-    assert found.tls_floor == "1.3"
     assert found.prefix == "EP-"
     assert found.deadline_seconds == 25.0
 
@@ -125,14 +124,24 @@ def test_mgmt_url_keeps_port_and_brackets() -> None:
         {"log_setting": "x\ny"},
         {"commit_admin": "admin</member>"},
         {"commit_admin": 5},
-        {"tls_min_version": "1.1"},
-        {"tls_min_version": 1.3},
+        {"tls_min_version": "1.3"},
+        {"tls_min_version": "1.2"},
     ],
 )
 def test_vendor_options_that_are_refused(bad: Dict[str, Any]) -> None:
     """A.5: an unknown key or an unusable value of `vendor_options`."""
     with pytest.raises(ValidationFailure):
         settings(vendor_options=options(**bad))
+
+
+def test_tls_floor_option_is_refused_as_an_unknown_key() -> None:
+    """OD-TLS: TLS 1.3 only; `tls_min_version` is no longer a key of A.5.
+
+    Security finding F2: the pilot accepted "1.2" from the context.
+    """
+    for value in ("1.2", "1.3"):
+        with pytest.raises(ValidationFailure, match="tls_min_version"):
+            settings(vendor_options=options(tls_min_version=value))
 
 
 def test_rest_version_is_required() -> None:
@@ -142,14 +151,13 @@ def test_rest_version_is_required() -> None:
 
 
 def test_vendor_options_that_are_accepted() -> None:
-    """Section 1.2: every documented key, plus the TLS floor."""
+    """Section 1.2: every documented key."""
     found = settings(
         vendor_options=options(
             vsys="vsys2",
             from_zones=["trust"],
             to_zones=["untrust", "dmz"],
             log_setting="lf-profile-1",
-            tls_min_version="1.2",
         )
     )
     assert (found.vsys, found.from_zones, found.to_zones) == (
@@ -158,7 +166,6 @@ def test_vendor_options_that_are_accepted() -> None:
         ("untrust", "dmz"),
     )
     assert found.log_setting == "lf-profile-1"
-    assert found.tls_floor == "1.2"
 
 
 @pytest.mark.parametrize(

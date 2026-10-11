@@ -96,8 +96,8 @@ def secrets() -> List[str]:
 class RecordingWire:
     """Send through the real wire and keep every exchange, redacted (A.9.3)."""
 
-    def __init__(self, ca_pem: str, floor: str) -> None:
-        self._wire = UrllibWire(ca_pem, floor)
+    def __init__(self, ca_pem: str) -> None:
+        self._wire = UrllibWire(ca_pem)
         self.exchanges: List[Dict[str, Any]] = []
         self.fail_next_matching: Optional[str] = None
 
@@ -162,10 +162,10 @@ class Session:
         self.wires: List[RecordingWire] = []
         self.adapter = PaloAltoPanosAdapter(self._wire)
 
-    def _wire(self, ca_pem: str, floor: str) -> RecordingWire:
+    def _wire(self, ca_pem: str) -> RecordingWire:
         """Reuse one recording wire for the whole session."""
         if not self.wires:
-            self.wires.append(RecordingWire(ca_pem, floor))
+            self.wires.append(RecordingWire(ca_pem))
         return self.wires[0]
 
     @property
