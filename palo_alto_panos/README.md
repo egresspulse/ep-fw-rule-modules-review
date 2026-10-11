@@ -124,7 +124,7 @@ The commit is always `type=commit&action=partial&cmd=<commit><partial><admin><me
 
 ## Tests
 
-From this folder, with the virtual environment active.
+From this folder: `python3 -m venv ../venv && . ../venv/bin/activate && pip install -r requirements-dev.txt` (Python 3.14; the pinned test and lint tools of A.3), then:
 
 | Level | Command | Needs |
 |---|---|---|

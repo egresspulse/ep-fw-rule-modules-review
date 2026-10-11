@@ -1,0 +1,12 @@
+# Test and lint tools, pinned to the versions the module was built and gated
+# with (Python 3.14). The module itself has no runtime dependency beyond the
+# Python standard library.
+pytest==9.1.1
+pytest-cov==7.1.0
+coverage==7.16.0
+mypy==1.20.2
+ruff==0.15.22
+black==26.5.1
+flake8==7.4.1
+bandit==1.9.4
+semgrep==1.157.0

@@ -26,6 +26,12 @@ Builder notes from round 2, against `sow/statement-of-work-v2-DRAFT-common-contr
 | B19 | 1.2 (Match on PAN-OS), conformance C5 | The list of fields does not name `rule-type` (universal, intrazone, interzone) or `icmp-unreachable`, yet a rule of another type, or one that answers a drop with ICMP unreachable, blocks other traffic or blocks it differently. | Both are compared: an absent `rule-type` means universal (what the module writes), an absent `icmp-unreachable` means no; any other value is `CONFLICT` naming the field. 1.2's list should name these two. The 5G fields are not compared. Keys NOT VERIFIED (V1.15). |
 | B17 | A.2.11, OD-UNDO-BUDGET | After a commit succeeded nothing is undone any more. | The read-back after a successful activation may use the whole deadline (the undo share is released), so a slow read-back is less often `in_force_unproven`. |
 
+## Contract notes
+
+| # | Where | Note |
+|---|---|---|
+| N1 | A.4.3, 1.2 (health check), conformance C15 (a) | A.4.3 asks `health_check` to prove "every privilege a read can prove", while 1.2 lists three requests (a REST list of rules, system information, the rulebase node read). A read of an address and of a service object would also prove the REST items `objects/addresses` and `objects/services`; the module sends the three requests of 1.2. For the Client to reconcile. |
+
 ## Choices in the acceptance suite
 
 | # | Choice | Reason |

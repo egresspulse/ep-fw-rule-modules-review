@@ -74,3 +74,30 @@ def test_annotations_use_the_typing_forms() -> None:
                 if builtin.search(code) or union_none.search(code):
                     found.append(f"{path.name}:{number}")
     assert found == []
+
+
+def test_the_module_carries_its_own_pinned_test_requirements() -> None:
+    """A.3, conformance C15: the module folder stands alone.
+
+    The pinned test and lint tools live in the module's requirements-dev.txt;
+    the repository's file only includes it.
+    """
+    pinned = (MODULE_ROOT / "requirements-dev.txt").read_text(encoding="ascii")
+    lines = [line for line in pinned.splitlines() if line and line[0] != "#"]
+    tools = {line.split("==")[0] for line in lines}
+    assert {
+        "pytest",
+        "pytest-cov",
+        "mypy",
+        "ruff",
+        "black",
+        "flake8",
+        "bandit",
+    } <= tools
+    assert all("==" in line for line in lines)
+    root = MODULE_ROOT.parent / "requirements-dev.txt"
+    if root.exists():
+        assert root.read_text(encoding="ascii").split() == [
+            "-r",
+            f"{MODULE_ROOT.name}/requirements-dev.txt",
+        ]
