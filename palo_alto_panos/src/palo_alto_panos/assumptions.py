@@ -322,6 +322,15 @@ RULE_NEGATE_SOURCE_KEY = "negate-source"
 RULE_NEGATE_DESTINATION_KEY = "negate-destination"
 RULE_NEGATE_ON = "yes"
 RULE_SCHEDULE_KEY = "schedule"
+# NOT VERIFIED (assumed), conformance C5: a rule limited to traffic within
+# one zone or between zones carries "rule-type" ("intrazone", "interzone");
+# absent means "universal", the type the module writes. A rule that answers
+# a dropped packet with ICMP "unreachable" carries "icmp-unreachable": "yes";
+# absent means no. Both change what a rule blocks and are compared.
+RULE_TYPE_KEY = "rule-type"
+RULE_TYPE_UNIVERSAL = "universal"
+RULE_ICMP_UNREACHABLE_KEY = "icmp-unreachable"
+RULE_ICMP_UNREACHABLE_ON = "yes"
 # NOT VERIFIED (assumed): these member lists, when a rule does not carry
 # them, mean "any". Source: the lab's rule `lab-allow-outbound` in the
 # exported configuration has no `source-user`, `category`, `source-hip` or

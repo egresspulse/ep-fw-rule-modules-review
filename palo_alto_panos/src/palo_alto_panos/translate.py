@@ -225,6 +225,8 @@ MATCH_ORDER = (
     assumptions.RULE_SCHEDULE_KEY,
     assumptions.RULE_ACTION_KEY,
     assumptions.RULE_DISABLED_KEY,
+    assumptions.RULE_TYPE_KEY,
+    assumptions.RULE_ICMP_UNREACHABLE_KEY,
 )
 
 
@@ -244,6 +246,8 @@ class RuleView:
     negate_source: bool = False
     negate_destination: bool = False
     schedule: Optional[str] = None
+    rule_type: str = assumptions.RULE_TYPE_UNIVERSAL
+    icmp_unreachable: bool = False
 
     @property
     def sources(self) -> Tuple[str, ...]:
@@ -953,6 +957,10 @@ def view_of(
         full[key] = found
     on = assumptions.RULE_NEGATE_ON
     schedule = scalars.get(assumptions.RULE_SCHEDULE_KEY)
+    rule_type = (
+        scalars.get(assumptions.RULE_TYPE_KEY) or assumptions.RULE_TYPE_UNIVERSAL
+    )
+    icmp = scalars.get(assumptions.RULE_ICMP_UNREACHABLE_KEY)
     return RuleView(
         name=name,
         lists=full,
@@ -962,6 +970,8 @@ def view_of(
         negate_source=scalars.get(assumptions.RULE_NEGATE_SOURCE_KEY) == on,
         negate_destination=scalars.get(assumptions.RULE_NEGATE_DESTINATION_KEY) == on,
         schedule=schedule or None,
+        rule_type=rule_type,
+        icmp_unreachable=icmp == assumptions.RULE_ICMP_UNREACHABLE_ON,
     )
 
 
@@ -971,6 +981,8 @@ SCALAR_KEYS = (
     assumptions.RULE_NEGATE_SOURCE_KEY,
     assumptions.RULE_NEGATE_DESTINATION_KEY,
     assumptions.RULE_SCHEDULE_KEY,
+    assumptions.RULE_TYPE_KEY,
+    assumptions.RULE_ICMP_UNREACHABLE_KEY,
 )
 
 
@@ -1011,6 +1023,12 @@ def rule_differences(expected: RuleView, found: RuleView) -> List[str]:
         differing.add(assumptions.RULE_ACTION_KEY)
     if expected.enabled != found.enabled:
         differing.add(assumptions.RULE_DISABLED_KEY)
+    # Conformance C5: a rule of another type, or one that answers with ICMP
+    # unreachable, does not block what the plan asks.
+    if expected.rule_type != found.rule_type:
+        differing.add(assumptions.RULE_TYPE_KEY)
+    if expected.icmp_unreachable != found.icmp_unreachable:
+        differing.add(assumptions.RULE_ICMP_UNREACHABLE_KEY)
     return [key for key in MATCH_ORDER if key in differing]
 
 

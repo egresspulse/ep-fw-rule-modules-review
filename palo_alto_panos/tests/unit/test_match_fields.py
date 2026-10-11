@@ -31,6 +31,10 @@ NARROWED = [
     ({"schedule": "office-hours"}, "schedule"),
     ({"action": "deny"}, "action"),
     ({"disabled": "yes"}, "disabled"),
+    # Conformance C5: two more fields that change what a rule blocks.
+    ({"rule-type": "intrazone"}, "rule-type"),
+    ({"rule-type": "interzone"}, "rule-type"),
+    ({"icmp-unreachable": "yes"}, "icmp-unreachable"),
 ]
 
 
@@ -80,3 +84,15 @@ def test_rule_as_written_is_already_present_and_enforced() -> None:
     assert (result.succeeded, result.state) == (True, "enforced")
     assert result.already_present is True
     assert fw.writes() == []
+
+
+@pytest.mark.parametrize(
+    "changes", [{"rule-type": "universal"}, {"icmp-unreachable": "no"}]
+)
+def test_explicit_defaults_of_the_c5_fields_still_match(
+    changes: Dict[str, Any],
+) -> None:
+    """C5: "universal" and "no" are what an absent field means."""
+    fw = _firewall_with(changes)
+    result = adapter_with(fw).verify_status(make_context(), block_payload())
+    assert (result.succeeded, result.state) == (True, "enforced")
