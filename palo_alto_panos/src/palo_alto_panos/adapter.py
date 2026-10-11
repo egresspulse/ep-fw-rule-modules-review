@@ -697,6 +697,7 @@ class PaloAltoPanosAdapter:
         try:
             staged = self._managed_candidates(call)
             order = self._rules_in_force(call)
+            faults = self._batch_faults(call, staged, order)
         except _Abort as stop:
             if stop.failure.settled:
                 raise
@@ -714,12 +715,29 @@ class PaloAltoPanosAdapter:
                     job,
                 )
             ) from None
+        if faults:
+            listed = "; ".join(f"{name}: {why}" for _, name, why in faults)
+            detail = f"not every managed rule is proved in force: {listed}"
+            raise _Abort(
+                _Failure(faults[0][0], False, detail, activation_id=job, settled=True)
+            )
+
+    def _batch_faults(
+        self, call: _Call, staged: Sequence[RuleView], order: Sequence[RuleView]
+    ) -> List[Tuple[str, str, str]]:
+        """Return (class, rule, reason) for every managed rule not proved.
+
+        The loop is CPU work over the whole rulebase; it stops with an
+        unsettled TIMEOUT when the deadline runs out (R2-S-F1).
+        """
         in_force = {rule.name: rule for rule in order}
         as_staged = {rule.name: rule for rule in staged}
-        names = [rule.name for rule in order]
+        index_of = {rule.name: index for index, rule in enumerate(order)}
         prefix = call.settings.prefix
+        check = _deadline_check(call)
         faults: List[Tuple[str, str, str]] = []
         for rule in staged:
+            _within_deadline(call, check)
             running = in_force.get(rule.name)
             if running is None:
                 faults.append((VENDOR_ERROR, rule.name, "not in force"))
@@ -730,7 +748,7 @@ class PaloAltoPanosAdapter:
                     (CONFLICT, rule.name, "differs in " + "/".join(differing))
                 )
                 continue
-            index = names.index(rule.name)
+            index = index_of[rule.name]
             if running.action == assumptions.RULE_ACTION_ALLOW:
                 # Conformance C4: a managed allow rule is the pass rule of a
                 # provider block and must sit directly ahead of its deny rule.
@@ -755,17 +773,19 @@ class PaloAltoPanosAdapter:
                 and not translate.rule_differences(as_staged[above.name], above)
             ):
                 exempt = above.name
-            blocker = translate.allow_rule_above(
-                order, rule.name, translate.rule_traffic(running), exempt
+            blocker = _within_deadline(
+                call,
+                lambda: translate.allow_rule_above(
+                    order,
+                    rule.name,
+                    translate.rule_traffic(running),
+                    exempt,
+                    _deadline_check(call),
+                ),
             )
             if blocker is not None:
                 faults.append((CONFLICT, rule.name, f"below allow rule {blocker}"))
-        if faults:
-            listed = "; ".join(f"{name}: {why}" for _, name, why in faults)
-            detail = f"not every managed rule is proved in force: {listed}"
-            raise _Abort(
-                _Failure(faults[0][0], False, detail, activation_id=job, settled=True)
-            )
+        return faults
 
     def _address_refusal(self, address: IpAddress) -> Optional[str]:
         """Say why the module refuses to connect to an address, or None.
@@ -1135,13 +1155,18 @@ class PaloAltoPanosAdapter:
             answer = xmlapi.parse_answer(reply.body)
         except xmlapi.XmlRefusedError as refused:
             # An answer the guard refuses is classified by its HTTP status and
-            # its raw text: the verified role refusal is plain text with HTTP
-            # 403 (section 1.5). The text is redacted and cut with the detail.
+            # its text: the verified role refusal is plain text with HTTP 403
+            # (section 1.5). The body is redacted and cut once, here, and
+            # that one text serves the detail and the excerpt: a 4 MiB body
+            # is never redacted twice (security item R2-S-F1).
             answer = None
             raw = reply.body.decode("utf-8", errors="replace")
+            redacted = redact_and_cut(raw, call.secrets, MAX_RETURNED_CHARACTERS)
             verdict = classify_xml(
-                reply.status, None, None, f"{refused}: {raw}", at_keygen=at_keygen
+                reply.status, None, None, f"{refused}: {redacted}", at_keygen=at_keygen
             )
+            self._remember(call, reply, verdict, excerpt=excerpt, text=redacted)
+            return verdict, answer
         else:
             verdict = classify_xml(
                 reply.status,
@@ -1154,9 +1179,25 @@ class PaloAltoPanosAdapter:
         return verdict, answer
 
     def _remember(
-        self, call: _Call, reply: Reply, verdict: Verdict, *, excerpt: bool = True
+        self,
+        call: _Call,
+        reply: Reply,
+        verdict: Verdict,
+        *,
+        excerpt: bool = True,
+        text: Optional[str] = None,
     ) -> None:
-        """Keep the last vendor answer, redacted and cut, for the result."""
+        """Keep the last vendor answer, redacted and cut, for the result.
+
+        `text` is the body already redacted and cut, when the caller has it.
+        """
+        if text is not None:
+            call.last = VendorResponse(
+                reply.status,
+                _vendor_code(verdict.vendor_code),
+                text[:EXCERPT_CHARACTERS] if excerpt else "",
+            )
+            return
         text = ""
         if excerpt:
             # The whole body is redacted before it is cut (A.8, finding F4).
@@ -1697,9 +1738,17 @@ class PaloAltoPanosAdapter:
                     "which the read of the rule returned"
                 )
                 raise _Abort(_Failure(VENDOR_ERROR, False, detail))
-            if position.traffic is not None:
-                above = translate.allow_rule_above(
-                    order, position.name, position.traffic, position.exempt_above
+            traffic = position.traffic
+            if traffic is not None:
+                above = _within_deadline(
+                    call,
+                    lambda: translate.allow_rule_above(
+                        order,
+                        position.name,
+                        traffic,
+                        position.exempt_above,
+                        _deadline_check(call),
+                    ),
                 )
                 if above is not None:
                     raise _conflict(
@@ -2338,6 +2387,37 @@ def _refused(request_id: str, detail: str) -> RuleResult:
         error_class=VALIDATION,
         error_detail=detail,
     )
+
+
+def _deadline_check(call: _Call) -> Callable[[], None]:
+    """Return a check that stops a long computation when the deadline ends.
+
+    Security item R2-S-F1: the position checks on a large rulebase are CPU
+    work after the answers arrived; they are bounded by the same deadline.
+    """
+
+    def check() -> None:
+        """Raise OutOfTime once no time is left."""
+        if call.deadline.remaining() <= 0:
+            raise translate.OutOfTime()
+
+    return check
+
+
+_Found = TypeVar("_Found")
+
+
+def _within_deadline(call: _Call, work: Callable[[], _Found]) -> _Found:
+    """Run CPU work under the deadline; TIMEOUT when it runs out.
+
+    The failure is not settled: after a successful commit it becomes
+    `in_force_unproven` (the proof did not complete), before one TIMEOUT.
+    """
+    try:
+        return work()
+    except translate.OutOfTime:
+        detail = "the deadline ran out while the rule order was checked"
+        raise _Abort(_Failure(TIMEOUT, True, detail)) from None
 
 
 def _conflict(detail: str) -> _Abort:

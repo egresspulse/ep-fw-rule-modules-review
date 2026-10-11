@@ -65,9 +65,11 @@ _HEADER_PAIR = re.compile(rf"(?im)^([ \t]*(?:{_NAMES})[ \t]*:[ \t]*)(.*)$")
 # text and any tag other than this element's own start or end tag (so a
 # CDATA section stays inside), matched without a lazy scan to the end of the
 # text: a start tag with no end tag fails at the next tag of its name instead
-# of rescanning the rest for every occurrence (security item S-N1).
+# of rescanning the rest for every occurrence (security item S-N1). The
+# quantifiers are possessive: the same matches, without backtracking into a
+# long run of text (security item R2-S-F1).
 _XML_PAIR = re.compile(
-    rf"(?is)(<({_NAMES})(?:\s[^<>]*)?>)([^<]*(?:<(?!/?\2[\s>/])[^<]*)*)(</\2\s*>)"
+    rf"(?is)(<({_NAMES})(?:\s[^<>]*)?>)([^<]*+(?:<(?!/?\2[\s>/])[^<]*+)*+)(</\2\s*>)"
 )
 
 

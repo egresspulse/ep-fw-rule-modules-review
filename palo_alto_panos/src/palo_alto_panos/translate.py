@@ -12,11 +12,13 @@ as `VALIDATION` before any request is sent.
 
 from __future__ import annotations
 
+import functools
 import ipaddress
 import re
 from dataclasses import dataclass, field
 from typing import (
     AbstractSet,
+    Callable,
     FrozenSet,
     Any,
     Dict,
@@ -1213,7 +1215,24 @@ def rule_traffic(view: RuleView) -> Traffic:
     )
 
 
-def _literal_networks(member: str) -> Optional[List[Network]]:
+class OutOfTime(Exception):
+    """The deadline of the call ran out during a check of the rule order.
+
+    Raised by the `check` callable a caller passes to the position checks
+    (security item R2-S-F1): the work on a large rulebase is bounded by the
+    deadline like every network step.
+    """
+
+
+Check = Callable[[], None]
+
+
+def _no_check() -> None:
+    """A check that never stops the work."""
+
+
+@functools.lru_cache(maxsize=4096)
+def _literal_networks(member: str) -> Optional[Tuple[Network, ...]]:
     """Return the addresses a literal member names, or None for a name.
 
     A rule member may be an address written out: a network in prefix
@@ -1226,7 +1245,7 @@ def _literal_networks(member: str) -> Optional[List[Network]]:
     if "/" not in member and ":" not in member:
         return None
     try:
-        return [ipaddress.ip_network(member, strict=False)]
+        return (ipaddress.ip_network(member, strict=False),)
     except ValueError:
         pass
     first, dash, last = member.partition("-")
@@ -1234,7 +1253,7 @@ def _literal_networks(member: str) -> Optional[List[Network]]:
         return None
     try:
         low, high = ipaddress.ip_address(first), ipaddress.ip_address(last)
-        return list(ipaddress.summarize_address_range(low, high))
+        return tuple(ipaddress.summarize_address_range(low, high))
     except ValueError, TypeError:
         return None
 
@@ -1248,14 +1267,17 @@ def _addresses_may_overlap(
     members_of_rule: Tuple[str, ...],
     names: Tuple[str, ...],
     networks: Optional[Tuple[Network, ...]],
+    check: Check = _no_check,
 ) -> bool:
     """Tell whether a rule's address members may meet the block's addresses.
 
     A member the module cannot resolve to addresses from the rule's own
     fields (an object name, a group, a region, an external list) counts as a
-    possible match (section 1.2).
+    possible match (section 1.2). `check` runs once per member and may stop
+    the work by raising `OutOfTime`.
     """
     for member in members_of_rule:
+        check()
         if member == ANY or member in names or ANY in names:
             return True
         literal = _literal_networks(member)
@@ -1282,7 +1304,9 @@ def _services_may_overlap(members_of_rule: Tuple[str, ...], traffic: Traffic) ->
     return False
 
 
-def may_allow_same_traffic(rule: RuleView, traffic: Traffic) -> bool:
+def may_allow_same_traffic(
+    rule: RuleView, traffic: Traffic, check: Check = _no_check
+) -> bool:
     """Tell whether a rule may allow the traffic a block rule drops.
 
     Section 1.2: its action is allow, it is enabled, and the module cannot
@@ -1297,10 +1321,13 @@ def may_allow_same_traffic(rule: RuleView, traffic: Traffic) -> bool:
     if not _zones_overlap(rule.lists.get("to", ()), traffic.to_zones):
         return False
     source = rule.negate_source or _addresses_may_overlap(
-        rule.sources, traffic.source_names, traffic.source_networks
+        rule.sources, traffic.source_names, traffic.source_networks, check
     )
     destination = rule.negate_destination or _addresses_may_overlap(
-        rule.destinations, traffic.destination_names, traffic.destination_networks
+        rule.destinations,
+        traffic.destination_names,
+        traffic.destination_networks,
+        check,
     )
     return source and destination and _services_may_overlap(rule.services, traffic)
 
@@ -1310,18 +1337,21 @@ def allow_rule_above(
     name: str,
     traffic: Traffic,
     exempt_directly_above: Optional[str] = None,
+    check: Check = _no_check,
 ) -> Optional[str]:
     """Return the first rule above `name` that may allow its traffic, or None.
 
     `exempt_directly_above` names the pass rule of a provider block, which
     belongs directly ahead of its deny rule (A.4.7) and is not counted there.
+    `check` runs once per rule and per member and may raise `OutOfTime`.
     """
     names = [rule.name for rule in order]
     position = names.index(name)
     for index, rule in enumerate(order[:position]):
+        check()
         if rule.name == exempt_directly_above and index == position - 1:
             continue
-        if may_allow_same_traffic(rule, traffic):
+        if may_allow_same_traffic(rule, traffic, check):
             return rule.name
     return None
 
