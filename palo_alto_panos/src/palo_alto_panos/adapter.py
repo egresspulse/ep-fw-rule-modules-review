@@ -2151,6 +2151,11 @@ def _returned(value: _Returned, call: _Call) -> _Returned:
             _Returned, redact_and_cut(value, call.secrets, MAX_RETURNED_CHARACTERS)
         )
     if isinstance(value, list):
+        if len(value) > MAX_LIST_ENTRIES:
+            # Security item R2-S-F6, OD-SIZE: a member list over the ceiling
+            # is refused, never returned whole and never cut.
+            detail = f"a rule read holds a member list of more than {MAX_LIST_ENTRIES}"
+            raise _Abort(_Failure(VENDOR_ERROR, False, detail))
         return cast(_Returned, [_returned(item, call) for item in value])
     if isinstance(value, (ObservedRule, ManagedRule)):
         changes = {
@@ -2385,7 +2390,9 @@ def _refused(request_id: str, detail: str) -> RuleResult:
         succeeded=False,
         state=STATE_FAILED,
         error_class=VALIDATION,
-        error_detail=detail,
+        # Security item R2-S-F6: a detail that names fields of the context
+        # is cut like every other returned text.
+        error_detail=redact_and_cut(detail, (), MAX_RETURNED_CHARACTERS),
     )
 
 
