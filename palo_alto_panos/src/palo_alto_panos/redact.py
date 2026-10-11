@@ -88,7 +88,9 @@ def _spellings(secret: str) -> Set[str]:
             continue
         in_json = json.dumps(value)[1:-1]
         in_xml = html.escape(value, quote=False)
-        encoded = [quote(value, safe=""), quote_plus(value)]
+        # quote() with its default keeps "/" as it is, the way a URL path
+        # and many clients spell a value (security item R2-S-F7).
+        encoded = [quote(value, safe=""), quote(value), quote_plus(value)]
         # A server or a proxy may echo percent escapes in lower case
         # ("%2f" for "%2F"); both spellings are looked for (S-N7).
         found.update(_PERCENT.sub(lambda m: m.group(0).lower(), e) for e in encoded)

@@ -173,3 +173,11 @@ def test_lower_case_percent_escapes_of_a_secret_are_redacted() -> None:
         assert secret not in redact(echoed, [secret])
         assert "%2f" not in redact(echoed, [secret])
     assert redact("FAKE%2Fkey%2Bvalue%3D%3D", [secret]) == MARKER
+
+
+def test_a_key_with_a_slash_encoded_with_the_slash_kept_is_redacted() -> None:
+    """R2-S-F7: "a/b+c" echoed as "a/b%2Bc" (quote with its default safe)."""
+    secret = "FAKE/key+value=="
+    echoed = "url=https://fw/api?key=x&echo=FAKE/key%2Bvalue%3D%3D&z=1"
+    assert "FAKE/key%2Bvalue" not in redact(echoed, [secret])
+    assert redact("FAKE/key%2bvalue%3d%3d", [secret]) == MARKER
