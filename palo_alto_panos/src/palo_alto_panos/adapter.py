@@ -197,6 +197,22 @@ class _Call:
     observed: Optional[ObservedRule] = None
 
 
+@dataclass(frozen=True)
+class _Position:
+    """What the position check of one rule demands (A.2.14, A.4.7).
+
+    `traffic` is set for a deny rule: no enabled allow rule that may match
+    that traffic may sit above it, except the rule named `exempt_above`
+    directly above it (the pass rule of a provider block). `ahead_of` is set
+    for a pass rule: it must sit directly ahead of that deny rule.
+    """
+
+    name: str
+    traffic: Optional[translate.Traffic] = None
+    exempt_above: Optional[str] = None
+    ahead_of: Optional[str] = None
+
+
 class PaloAltoPanosAdapter:
     """Applies and removes drop rules on one PAN-OS firewall per call."""
 
@@ -341,21 +357,27 @@ class PaloAltoPanosAdapter:
             call.rule_name = plan.rule.name
             if plan.activate:
                 self._require_admin(call)
+            positions = [
+                _Position(plan.rule.name, translate.block_traffic(call.settings, plan))
+            ]
             existing = self._read_rule(call, plan.rule.name)
             missing = self._missing_objects(call, plan.objects)
             if existing is not None:
                 view = translate.rule_view(existing)
                 call.observed = self._observed(call, view)
                 self._require_match(call, plan.rule, view, "present")
-                return self._present(call, [plan.rule], [], plan.rule.name)
+                return self._present(call, [plan.rule], [], plan.rule.name, positions)
             self._require_anchor(call)
             for spec in missing:
                 self._create_object(call, spec)
             self._create_rule(call, plan.rule)
             self._place(call, plan.rule.name)
+            # Section 1.2 step 4: after the move and before any commit the
+            # position is checked in the candidate configuration.
+            self._check_staged_positions(call, positions, placed=plan.rule.name)
             if not plan.activate:
                 return self._done(call, STATE_STAGED, rule_id=plan.rule.name)
-            return self._activate(call, [plan.rule], [], plan.rule.name)
+            return self._activate(call, [plan.rule], [], plan.rule.name, positions)
 
         request_id = translate.peek_request_id(rule_payload)
         return self._run(ctx, "apply_block_rule", request_id, body)
@@ -394,10 +416,13 @@ class PaloAltoPanosAdapter:
             plan = translate.plan_block(rule_payload, call.settings)
             name = plan.rule.name
             call.rule_name = name
+            positions = [_Position(name, translate.block_traffic(call.settings, plan))]
             running = self._read_running(call, name)
             if running is not None:
                 call.observed = self._observed(call, running)
                 self._require_match(call, plan.rule, running, "in force")
+                order = self._rules_in_force(call)
+                self._check_positions(call, order, positions, "in force")
                 return self._done(call, STATE_ENFORCED, rule_id=name)
             candidate = self._read_rule(call, name)
             if candidate is None:
@@ -405,6 +430,7 @@ class PaloAltoPanosAdapter:
             view = translate.rule_view(candidate)
             call.observed = self._observed(call, view)
             self._require_match(call, plan.rule, view, "staged")
+            self._check_staged_positions(call, positions)
             job = self._own_commit_job(call)
             state = STATE_STAGED if job is None else STATE_ACTIVATING
             return self._done(call, state, rule_id=name, activation_id=job)
@@ -1231,13 +1257,18 @@ class PaloAltoPanosAdapter:
         return all(self._read_running(call, name) is None for name in absent)
 
     def _read_back(
-        self, call: _Call, present: Sequence[RuleSpec], absent: Sequence[str]
+        self,
+        call: _Call,
+        present: Sequence[RuleSpec],
+        absent: Sequence[str],
+        positions: Sequence[_Position] = (),
     ) -> None:
         """Read the result of an activation back and compare it (A.2.6).
 
-        A rule that is in force and differs from the plan is CONFLICT with
-        `observed` filled; a rule that is not in force, or a rule that
-        should be gone and is not, is VENDOR_ERROR.
+        Content: a rule that is in force and differs from the plan is
+        CONFLICT with `observed` filled; a rule that is not in force, or a
+        rule that should be gone and is not, is VENDOR_ERROR. Position: one
+        read of the rulebase in force, and the checks of A.2.14 and A.4.7.
         """
         for index, spec in enumerate(present):
             running = self._read_running(call, spec.name)
@@ -1251,6 +1282,65 @@ class PaloAltoPanosAdapter:
             if self._read_running(call, name) is not None:
                 detail = f"rule {name} is still in force after the activation"
                 raise _Abort(_Failure(VENDOR_ERROR, False, detail))
+        if positions:
+            order = self._rules_in_force(call)
+            self._check_positions(call, order, positions, "in force")
+
+    def _check_staged_positions(
+        self,
+        call: _Call,
+        positions: Sequence[_Position],
+        placed: Optional[str] = None,
+    ) -> None:
+        """Check positions in the candidate configuration (the REST list).
+
+        For a rule this call has just placed, the placement of the context
+        must hold as well (section 1.2 step 4); a failed check is CONFLICT
+        and the undo of the call removes what it staged (A.2.8).
+        """
+        order = self._list_rules(call)
+        if placed is not None:
+            settings = call.settings
+            names = [rule.name for rule in order]
+            mode, anchor = settings.placement_mode, settings.anchor
+            if not translate.placement_holds(names, placed, mode, anchor):
+                where = "first" if mode == "top" else f"directly ahead of {anchor}"
+                raise _conflict(f"rule {placed} is not {where} after the move")
+        self._check_positions(call, order, positions, "staged")
+
+    def _check_positions(
+        self,
+        call: _Call,
+        order: Sequence[RuleView],
+        positions: Sequence[_Position],
+        where: str,
+    ) -> None:
+        """Apply the position rules of A.2.14 and A.4.7 to one rule order."""
+        names = [rule.name for rule in order]
+        for position in positions:
+            if position.name not in names:
+                detail = (
+                    f"the rule order {where} does not list {position.name}, "
+                    "which the read of the rule returned"
+                )
+                raise _Abort(_Failure(VENDOR_ERROR, False, detail))
+            if position.traffic is not None:
+                above = translate.allow_rule_above(
+                    order, position.name, position.traffic, position.exempt_above
+                )
+                if above is not None:
+                    raise _conflict(
+                        f"rule {position.name} is {where} below rule {above}, an "
+                        "enabled allow rule that may match the same traffic"
+                    )
+            if position.ahead_of is not None:
+                index = names.index(position.name)
+                other = position.ahead_of
+                if other not in names or names.index(other) != index + 1:
+                    raise _conflict(
+                        f"pass rule {position.name} is {where} and not directly "
+                        f"ahead of rule {other}"
+                    )
 
     def _present(
         self,
@@ -1258,16 +1348,22 @@ class PaloAltoPanosAdapter:
         present: Sequence[RuleSpec],
         absent: Sequence[str],
         rule_id: str,
+        positions: Sequence[_Position],
     ) -> RuleResult:
         """Report a rule that was found as asked; nothing is written.
 
         The state says what is true on the firewall: `enforced` when the
-        running configuration holds it, otherwise `activating` or `staged`.
+        running configuration holds it as asked and in its place, otherwise
+        `activating` or `staged` once its place in the candidate
+        configuration holds. A misplaced rule is CONFLICT (A.2.14).
         """
         if self._in_force(call, present, absent):
+            order = self._rules_in_force(call)
+            self._check_positions(call, order, positions, "in force")
             return self._done(
                 call, STATE_ENFORCED, rule_id=rule_id, already_present=True
             )
+        self._check_staged_positions(call, positions)
         job = self._own_commit_job(call)
         state = STATE_STAGED if job is None else STATE_ACTIVATING
         return self._done(
@@ -1280,12 +1376,13 @@ class PaloAltoPanosAdapter:
         present: Sequence[RuleSpec],
         absent: Sequence[str],
         rule_id: str,
+        positions: Sequence[_Position],
     ) -> RuleResult:
         """Commit, wait for the job, and read the result back (A.2.6)."""
         job = self._commit(call)
         if job is not None:
             self._await_job(call, job)
-        self._read_back_after(call, job, present, absent)
+        self._read_back_after(call, job, present, absent, positions)
         return self._done(call, STATE_ENFORCED, rule_id=rule_id, activation_id=job)
 
     def _read_back_after(
@@ -1294,10 +1391,11 @@ class PaloAltoPanosAdapter:
         job: Optional[str],
         present: Sequence[RuleSpec],
         absent: Sequence[str],
+        positions: Sequence[_Position] = (),
     ) -> None:
         """Run the read-back of an activation; a failure names the job."""
         try:
-            self._read_back(call, present, absent)
+            self._read_back(call, present, absent, positions)
         except _Abort as stop:
             failure = dataclasses.replace(stop.failure, activation_id=job)
             raise _Abort(failure) from None
@@ -1380,11 +1478,21 @@ class PaloAltoPanosAdapter:
         self._drop_unused_addresses(call, dropped)
         present = [plan.deny] + ([plan.allow] if plan.allow is not None else [])
         absent = [] if plan.allow is not None else [plan.pass_rule_name]
+        positions = _provider_positions(call.settings, plan)
         if len(call.undo) == before:
-            return self._present(call, present, absent, rule_id)
+            return self._present(call, present, absent, rule_id, positions)
+        # A.4.7: on every call the pass rule must sit directly ahead of the
+        # deny rule, and no other allow rule may sit above the deny rule.
+        # A new block sits where the placement asks: its pass rule, when it
+        # has one, directly ahead of the deny rule and itself in that place.
+        placed: Optional[str] = None
+        if deny_entry is None:
+            first = plan.pass_rule_name if plan.allow is not None else plan.deny.name
+            placed = first
+        self._check_staged_positions(call, positions, placed=placed)
         if not plan.activate:
             return self._done(call, STATE_STAGED, rule_id=rule_id)
-        return self._activate(call, present, absent, rule_id)
+        return self._activate(call, present, absent, rule_id, positions)
 
     def _settle_pass_rule(
         self,
@@ -1578,6 +1686,19 @@ class _CallWire:
         if wire is None:
             raise RuntimeError("the wire of the call was not built")
         return wire.send(url, method, headers, body, timeout)
+
+
+def _provider_positions(
+    settings: Settings, plan: translate.ProviderPlan
+) -> List[_Position]:
+    """Return the position rules of a provider block (A.4.7, A.2.14)."""
+    traffic = translate.provider_traffic(settings, plan)
+    if plan.allow is None:
+        return [_Position(plan.deny.name, traffic)]
+    return [
+        _Position(plan.deny.name, traffic, exempt_above=plan.pass_rule_name),
+        _Position(plan.pass_rule_name, ahead_of=plan.deny.name),
+    ]
 
 
 def _positive_seconds(value: float, name: str) -> float:

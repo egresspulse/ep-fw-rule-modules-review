@@ -459,7 +459,7 @@ class FakeFirewall:
             if name in objects:
                 return rest_error(6, "Object Already Exists", 8, status=409)
             objects[name] = entry
-        self.dirty[(kind, name)] = admin
+        self._mark(kind, name, admin)
         return self._done()
 
     def _rest_replace(self, admin: str, kind: str, name: str, body: Any) -> WireOutcome:
@@ -474,14 +474,14 @@ class FakeFirewall:
                     if invalid is not None:
                         return rest_error(3, f"Invalid Object: {invalid}", 12)
                     self.candidate.rules[index] = entry
-                    self.dirty[(kind, name)] = admin
+                    self._mark(kind, name, admin)
                     return self._done()
             return rest_error(5, "Object Not Present", 7, status=404)
         objects = self.candidate.objects(kind)
         if name not in objects:
             return rest_error(5, "Object Not Present", 7, status=404)
         objects[name] = entry
-        self.dirty[(kind, name)] = admin
+        self._mark(kind, name, admin)
         return self._done()
 
     def _rest_delete(self, admin: str, kind: str, name: str) -> WireOutcome:
@@ -502,7 +502,7 @@ class FakeFirewall:
                         message = "Reference count not zero"
                         return rest_error(3, message, 10)
             del objects[name]
-        self.dirty[(kind, name)] = admin
+        self._mark(kind, name, admin)
         return self._done()
 
     def _rest_move(self, admin: str, name: str, query: Dict[str, str]) -> WireOutcome:
@@ -526,8 +526,28 @@ class FakeFirewall:
         else:
             return rest_error(3, "Invalid where", 17)
         self.candidate.rules = rules
-        self.dirty[("order", "")] = admin
+        self._mark("order", "", admin)
         return self._done()
+
+    def _mark(self, kind: str, name: str, admin: str) -> None:
+        """Note an uncommitted change, or forget it when it was undone.
+
+        A change is pending while the candidate differs from the running
+        configuration for that entity (or for the rule order).
+        """
+        if kind == "order":
+            same = [n for n in self.candidate.names() if n in self.running.names()]
+            pending = same != [n for n in self.running.names() if n in same]
+        elif kind == "rule":
+            pending = self.candidate.rule(name) != self.running.rule(name)
+        else:
+            pending = self.candidate.objects(kind).get(name) != self.running.objects(
+                kind
+            ).get(name)
+        if pending:
+            self.dirty[(kind, name)] = admin
+        else:
+            self.dirty.pop((kind, name), None)
 
     def _done(self) -> WireResponse:
         """Build the documented answer of a successful write."""

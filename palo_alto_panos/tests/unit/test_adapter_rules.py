@@ -130,8 +130,25 @@ FOREIGN: Dict[str, Any] = {
 
 
 def staged_steps() -> List[Step]:
-    """Answers that take `apply_block_rule` up to the commit: 4 reads, 5 writes."""
-    return [rest_absent()] * 4 + [rest_done()] * 5
+    """Answers that take `apply_block_rule` up to the commit.
+
+    Four reads that find nothing, five writes (three objects, the rule, the
+    move), and the read of the candidate order that checks the position.
+    """
+    return [rest_absent()] * 4 + [rest_done()] * 5 + [listing(rule_entry())]
+
+
+def listing(*entries: Dict[str, Any]) -> WireResponse:
+    """Build the REST list answer of the candidate rule order."""
+    return rest_entries(list(entries))
+
+
+def node(*entries: Dict[str, Any]) -> WireResponse:
+    """Build the read of the rulebase node in force, holding these rules."""
+    text = "".join(to_xml(entry) for entry in entries)
+    return xml_answer(
+        f"<response status='success'><result><rules>{text}</rules></result></response>"
+    )
 
 
 def writes(wire: ScriptedWire) -> List[Any]:
@@ -478,9 +495,11 @@ def test_rule_already_staged_is_reported_staged_and_not_committed() -> None:
     """A.2.5: a rule found as asked is not written and not committed."""
     steps = [rest_entries([rule_entry()])]
     steps += [rest_entries([entry]) for entry in OBJECT_ENTRIES]
-    steps += [*ABSENT_IN_FORCE, xml_answer(NO_JOBS)]
+    steps += [*ABSENT_IN_FORCE, listing(rule_entry()), xml_answer(NO_JOBS)]
     wire = ScriptedWire(steps)
-    result = adapter_with(wire).apply_block_rule(make_context(), block_payload())
+    result = adapter_with(wire).apply_block_rule(
+        make_context(), block_payload(activate=False)
+    )
     assert result.succeeded is True
     assert (result.state, result.already_present) == ("staged", True)
     assert writes(wire) == []
@@ -499,7 +518,8 @@ def test_rule_already_staged_while_the_module_commits_is_activating() -> None:
         "<status>ACT</status>"
         "<result>PEND</result></job></result></response>"
     )
-    steps = [*ABSENT_IN_FORCE, rest_entries([rule_entry()]), jobs]
+    steps = [*ABSENT_IN_FORCE, rest_entries([rule_entry()]), listing(rule_entry())]
+    steps.append(jobs)
     result = adapter_with(ScriptedWire(steps)).verify_status(
         make_context(), block_payload()
     )
@@ -509,11 +529,11 @@ def test_rule_already_staged_while_the_module_commits_is_activating() -> None:
 def test_staged_rule_without_a_known_administrator_is_staged() -> None:
     """Without a name no job can be attributed; the job list is not read."""
     ctx = make_context(vendor_options={"rest_version": "v11.1"})
-    steps = [*ABSENT_IN_FORCE, rest_entries([rule_entry()])]
+    steps = [*ABSENT_IN_FORCE, rest_entries([rule_entry()]), listing(rule_entry())]
     wire = ScriptedWire(steps)
     result = adapter_with(wire).verify_status(ctx, block_payload())
     assert result.state == "staged"
-    assert len(wire.sent) == 3
+    assert len(wire.sent) == 4
 
 
 # --- conflicts and reuse ------------------------------------------------------------
@@ -537,7 +557,7 @@ def test_existing_objects_are_reused_and_not_reported_as_created() -> None:
         rest_absent(),
         rest_entries([OBJECT_ENTRIES[2]]),
     ]
-    steps += [rest_done()] * 3
+    steps += [rest_done()] * 3 + [listing(rule_entry())]
     wire = ScriptedWire(steps)
     payload = block_payload(activate=False)
     result = adapter_with(wire).apply_block_rule(make_context(), payload)
@@ -567,7 +587,7 @@ def test_create_that_meets_its_own_first_copy_is_accepted_and_owned() -> None:
     exists = rest_error(6, "Object Not Unique", 8, status=409)
     steps = [rest_absent()] * 4
     steps += [TIMED_OUT, exists, rest_entries([OBJECT_ENTRIES[0]])]
-    steps += [rest_done()] * 4
+    steps += [rest_done()] * 4 + [listing(rule_entry())]
     clock = FakeClock()
     wire = ScriptedWire(steps, clock=clock)
     payload = block_payload(activate=False)
@@ -581,7 +601,7 @@ def test_create_that_meets_someone_elses_equal_object_reuses_it() -> None:
     exists = rest_error(6, "Object Not Unique", 8, status=409)
     steps = [rest_absent()] * 4
     steps += [exists, rest_entries([OBJECT_ENTRIES[0]])]
-    steps += [rest_done()] * 4
+    steps += [rest_done()] * 4 + [listing(rule_entry())]
     wire = ScriptedWire(steps)
     payload = block_payload(activate=False)
     result = adapter_with(wire).apply_block_rule(make_context(), payload)
@@ -604,7 +624,7 @@ def test_rule_create_race_is_settled_by_reading_the_rule_back() -> None:
     """The same rule created by another writer is accepted; another is not."""
     exists = rest_error(6, "Object Not Unique", 8, status=409)
     same = [rest_absent()] * 4 + [rest_done()] * 3
-    same += [exists, rest_entries([rule_entry()]), rest_done()]
+    same += [exists, rest_entries([rule_entry()]), rest_done(), listing(rule_entry())]
     payload = block_payload(activate=False)
     assert (
         adapter_with(ScriptedWire(same))
@@ -665,7 +685,7 @@ def move_refused() -> WireResponse:
 def test_move_refused_as_a_no_op_is_accepted_when_the_rule_is_in_place() -> None:
     """Assumed code 14: accepted only after the order shows the rule on top."""
     order = rest_entries([rule_entry(), rule_entry("customer-allow-web")])
-    wire = ScriptedWire(staged_steps()[:8] + [move_refused(), order])
+    wire = ScriptedWire(staged_steps()[:8] + [move_refused(), order, order])
     payload = block_payload(activate=False)
     result = adapter_with(wire).apply_block_rule(make_context(), payload)
     assert result.succeeded is True
@@ -798,8 +818,10 @@ def test_key_is_held_in_memory_and_reused_by_the_next_call() -> None:
 def test_key_is_never_placed_in_a_url() -> None:
     """Section 1.3: the key travels in the header only."""
     steps = staged_steps() + [commit_ok(4), job_xml(4, "FIN", "OK"), running_xml()]
+    steps.append(node(rule_entry()))
     wire = ScriptedWire(steps)
-    adapter_with(wire).apply_block_rule(make_context(), block_payload())
+    result = adapter_with(wire).apply_block_rule(make_context(), block_payload())
+    assert result.state == "enforced"
     for _, url, headers, _ in wire.sent:
         assert FAKE_API_KEY not in url
         assert headers["X-PAN-KEY"] == FAKE_API_KEY
@@ -1084,7 +1106,8 @@ def test_provider_block_already_as_asked_writes_nothing() -> None:
         "<response status='success'><result>"
         f"{to_xml(pass_entry(EX1))}</result></response>"
     )
-    wire = ScriptedWire(steps + [running_deny, running_pass])
+    order = node(pass_entry(EX1), deny_entry())
+    wire = ScriptedWire(steps + [running_deny, running_pass, order])
     result = adapter_with(wire).apply_provider_block(
         make_context(), provider_payload(["10.0.1.20"])
     )
@@ -1104,6 +1127,7 @@ def test_emptied_exempt_list_deletes_the_pass_rule_and_keeps_the_deny_rule() -> 
         rest_entries([deny_entry()]),
         rest_entries([{"@name": EX1, "ip-netmask": "10.0.1.20/32"}]),
         rest_done(),
+        listing(deny_entry()),
     ]
     wire = ScriptedWire(steps)
     result = adapter_with(wire).apply_provider_block(
@@ -1127,6 +1151,7 @@ def test_failed_change_of_the_pass_rule_is_put_back_as_it_was() -> None:
         rest_entries([deny_entry(), pass_entry(EX1)]),
         rest_entries([{"@name": "EP-src-10-0-1-21", "ip-netmask": "10.0.1.21/32"}]),
         rest_done(),
+        listing(pass_entry(EX1), deny_entry()),
         lock,
         rest_done(),
         rest_done(),
@@ -1164,7 +1189,7 @@ def test_provider_rules_with_other_content_are_conflict() -> None:
 
 def test_provider_block_without_exempt_sources_creates_the_deny_rule_alone() -> None:
     """A.4.7: no pass rule is created for an empty exempt list."""
-    steps = [rest_absent()] * 4 + [rest_done()] * 4
+    steps = [rest_absent()] * 4 + [rest_done()] * 4 + [listing(deny_entry())]
     wire = ScriptedWire(steps)
     result = adapter_with(wire).apply_provider_block(
         make_context(), provider_payload([], activate=False)
@@ -1226,7 +1251,8 @@ def test_job_list_that_cannot_be_read_fails_the_status_instead_of_guessing() -> 
     broken = xml_answer(
         "<response status='error' code='17'><msg>Invalid command</msg></response>"
     )
-    steps = [*ABSENT_IN_FORCE, rest_entries([rule_entry()]), broken]
+    steps = [*ABSENT_IN_FORCE, rest_entries([rule_entry()]), listing(rule_entry())]
+    steps.append(broken)
     result = adapter_with(ScriptedWire(steps)).verify_status(
         make_context(), block_payload()
     )
@@ -1278,6 +1304,7 @@ def test_exempt_object_still_used_or_already_gone_is_left_alone() -> None:
         rest_absent(),
         rest_entries([{"@name": "EP-src-10-0-1-22", "ip-netmask": "10.0.1.22/32"}]),
         rest_error(3, "Reference count not zero", 10),
+        listing(pass_entry(EX1), deny_entry()),
     ]
     wire = ScriptedWire(steps)
     result = adapter_with(wire).apply_provider_block(

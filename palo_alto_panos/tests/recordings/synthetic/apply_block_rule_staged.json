@@ -440,6 +440,96 @@
           "msg": "command succeeded"
         }
       }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/restapi/v11.1/Policies/SecurityRules",
+        "query": [
+          [
+            "location",
+            "vsys"
+          ],
+          [
+            "vsys",
+            "vsys1"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "@status": "success",
+          "@code": "19",
+          "result": {
+            "@count": "1",
+            "@total-count": "1",
+            "entry": [
+              {
+                "@location": "vsys",
+                "@vsys": "vsys1",
+                "@name": "EP-10-0-1-10-t1-a1b2c3d4",
+                "from": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "to": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "source": {
+                  "member": [
+                    "EP-src-10-0-1-10"
+                  ]
+                },
+                "destination": {
+                  "member": [
+                    "EP-dst-blocked-a-lab-example"
+                  ]
+                },
+                "source-user": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "category": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "application": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "service": {
+                  "member": [
+                    "EP-svc-tcp-443"
+                  ]
+                },
+                "source-hip": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "destination-hip": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "action": "drop",
+                "log-end": "yes",
+                "description": "ticket=1234"
+              }
+            ]
+          }
+        }
+      }
     }
   ]
 }

@@ -30,6 +30,29 @@
         "status": 200,
         "text": "<response status=\"success\"><result total-count=\"1\" count=\"1\"><entry name=\"EP-10-0-1-10-t1-a1b2c3d4\"><from><member>any</member></from><to><member>any</member></to><source><member>EP-src-10-0-1-10</member></source><destination><member>EP-dst-blocked-a-lab-example</member></destination><source-user><member>any</member></source-user><category><member>any</member></category><application><member>any</member></application><service><member>EP-svc-tcp-443</member></service><source-hip><member>any</member></source-hip><destination-hip><member>any</member></destination-hip><action>drop</action><log-end>yes</log-end><description>ticket=1234</description></entry></result></response>"
       }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/",
+        "query": [
+          [
+            "type",
+            "op"
+          ],
+          [
+            "cmd",
+            "<show><config><running><xpath>devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules</xpath></running></config></show>"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "text": "<response status=\"success\"><result total-count=\"1\" count=\"1\"><rules><entry name=\"EP-10-0-1-10-t1-a1b2c3d4\"><from><member>any</member></from><to><member>any</member></to><source><member>EP-src-10-0-1-10</member></source><destination><member>EP-dst-blocked-a-lab-example</member></destination><source-user><member>any</member></source-user><category><member>any</member></category><application><member>any</member></application><service><member>EP-svc-tcp-443</member></service><source-hip><member>any</member></source-hip><destination-hip><member>any</member></destination-hip><action>drop</action><log-end>yes</log-end><description>ticket=1234</description></entry></rules></result></response>"
+      }
     }
   ]
 }

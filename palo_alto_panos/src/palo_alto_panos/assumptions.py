@@ -316,6 +316,16 @@ MOVE_NOOP_CAUSE_CODES = (14,)
 # by the text the lab records. Any other XML 403 is VENDOR_ERROR.
 INVALID_KEY_MARKERS = ("invalid credential",)
 
+# The predefined service objects of PAN-OS that the position check resolves
+# (protocol and destination ports). Source: the vendor's web interface help
+# lists "service-http" (TCP 80 and 8080) and "service-https" (TCP 443) as
+# predefined; not re-confirmed on a device. Any other service name counts as
+# a possible match (section 1.2).
+PREDEFINED_SERVICES: Dict[str, Tuple[str, Tuple[int, ...]]] = {
+    "service-http": ("tcp", (80, 8080)),
+    "service-https": ("tcp", (443,)),
+}
+
 # The number of addresses one FQDN object resolves to. Source: a vendor
 # knowledge base article written for PAN-OS 7.1 and higher; not re-confirmed
 # for the supported releases.

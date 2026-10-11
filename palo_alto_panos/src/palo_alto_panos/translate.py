@@ -15,7 +15,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 from urllib.parse import urlsplit
 
 from . import assumptions
@@ -1016,6 +1016,189 @@ def placement_holds(
     if mode == "top":
         return position == 0
     return anchor in order and position + 1 == order.index(anchor)
+
+
+# ---------------------------------------------------------------------------
+# Position (A.2.14, section 1.2 "Match on PAN-OS")
+# ---------------------------------------------------------------------------
+
+Network = Union[ipaddress.IPv4Network, ipaddress.IPv6Network]
+
+
+@dataclass(frozen=True)
+class Traffic:
+    """The traffic a block rule drops, as far as the position check needs it.
+
+    Names are the object names the block rule holds. A network tuple of None
+    means the addresses are unknown to the module (`any`, or an FQDN, which
+    the module never resolves); unknown addresses overlap with everything.
+    """
+
+    from_zones: Tuple[str, ...]
+    to_zones: Tuple[str, ...]
+    source_names: Tuple[str, ...]
+    source_networks: Optional[Tuple[Network, ...]]
+    destination_names: Tuple[str, ...]
+    destination_networks: Optional[Tuple[Network, ...]]
+    service_names: Tuple[str, ...]
+    protocol: str
+    port: int
+
+
+def _networks(spec: ObjectSpec) -> Optional[Tuple[Network, ...]]:
+    """Return the addresses of an address object of a plan, or None (FQDN)."""
+    value = spec.fields.get(assumptions.ADDRESS_IP_NETMASK_KEY)
+    if not isinstance(value, str):
+        return None
+    return (ipaddress.ip_network(value, strict=False),)
+
+
+def _service_of(spec: ObjectSpec) -> Tuple[str, int]:
+    """Return protocol and port of the service object of a plan."""
+    protocols = spec.fields[assumptions.SERVICE_PROTOCOL_KEY]
+    protocol = next(iter(protocols))
+    return protocol, int(protocols[protocol][assumptions.SERVICE_PORT_KEY])
+
+
+def block_traffic(settings: Settings, plan: BlockPlan) -> Traffic:
+    """Return the traffic of an `apply_block_rule` plan."""
+    source, destination, service = plan.objects
+    protocol, port = _service_of(service)
+    return Traffic(
+        from_zones=settings.from_zones,
+        to_zones=settings.to_zones,
+        source_names=(source.name,),
+        source_networks=_networks(source),
+        destination_names=(destination.name,),
+        destination_networks=_networks(destination),
+        service_names=(service.name,),
+        protocol=protocol,
+        port=port,
+    )
+
+
+def provider_traffic(settings: Settings, plan: ProviderPlan) -> Traffic:
+    """Return the traffic of the deny rule of a provider block (any source)."""
+    destination, service = plan.shared_objects
+    protocol, port = _service_of(service)
+    return Traffic(
+        from_zones=settings.from_zones,
+        to_zones=settings.to_zones,
+        source_names=(ANY,),
+        source_networks=None,
+        destination_names=(destination.name,),
+        destination_networks=_networks(destination),
+        service_names=(service.name,),
+        protocol=protocol,
+        port=port,
+    )
+
+
+def _literal_networks(member: str) -> Optional[List[Network]]:
+    """Return the addresses a literal member names, or None for a name.
+
+    A rule member may be an address written out: one address, a network in
+    prefix notation, or a range "first-last".
+    """
+    try:
+        return [ipaddress.ip_network(member, strict=False)]
+    except ValueError:
+        pass
+    first, dash, last = member.partition("-")
+    if not dash:
+        return None
+    try:
+        low, high = ipaddress.ip_address(first), ipaddress.ip_address(last)
+        return list(ipaddress.summarize_address_range(low, high))
+    except ValueError, TypeError:
+        return None
+
+
+def _zones_overlap(rule: Tuple[str, ...], block: Tuple[str, ...]) -> bool:
+    """Tell whether two zone lists can meet: `any` meets every zone."""
+    return ANY in rule or ANY in block or bool(set(rule) & set(block))
+
+
+def _addresses_may_overlap(
+    members_of_rule: Tuple[str, ...],
+    names: Tuple[str, ...],
+    networks: Optional[Tuple[Network, ...]],
+) -> bool:
+    """Tell whether a rule's address members may meet the block's addresses.
+
+    A member the module cannot resolve to addresses from the rule's own
+    fields (an object name, a group, a region, an external list) counts as a
+    possible match (section 1.2).
+    """
+    for member in members_of_rule:
+        if member == ANY or member in names or ANY in names:
+            return True
+        literal = _literal_networks(member)
+        if literal is None or networks is None:
+            return True
+        for mine in networks:
+            for theirs in literal:
+                if mine.version == theirs.version and mine.overlaps(theirs):
+                    return True
+    return False
+
+
+def _services_may_overlap(members_of_rule: Tuple[str, ...], traffic: Traffic) -> bool:
+    """Tell whether a rule's services may meet the block's service."""
+    for member in members_of_rule:
+        if member == ANY or member in traffic.service_names:
+            return True
+        known = assumptions.PREDEFINED_SERVICES.get(member)
+        if known is None:
+            return True
+        protocol, ports = known
+        if protocol == traffic.protocol and traffic.port in ports:
+            return True
+    return False
+
+
+def may_allow_same_traffic(rule: RuleView, traffic: Traffic) -> bool:
+    """Tell whether a rule may allow the traffic a block rule drops.
+
+    Section 1.2: its action is allow, it is enabled, and the module cannot
+    show from the rule's own fields that it cannot match the block's zones,
+    source, destination and service. A negated source or destination is
+    taken as a possible match.
+    """
+    if rule.action != assumptions.RULE_ACTION_ALLOW or not rule.enabled:
+        return False
+    if not _zones_overlap(rule.lists.get("from", ()), traffic.from_zones):
+        return False
+    if not _zones_overlap(rule.lists.get("to", ()), traffic.to_zones):
+        return False
+    source = rule.negate_source or _addresses_may_overlap(
+        rule.sources, traffic.source_names, traffic.source_networks
+    )
+    destination = rule.negate_destination or _addresses_may_overlap(
+        rule.destinations, traffic.destination_names, traffic.destination_networks
+    )
+    return source and destination and _services_may_overlap(rule.services, traffic)
+
+
+def allow_rule_above(
+    order: Sequence[RuleView],
+    name: str,
+    traffic: Traffic,
+    exempt_directly_above: Optional[str] = None,
+) -> Optional[str]:
+    """Return the first rule above `name` that may allow its traffic, or None.
+
+    `exempt_directly_above` names the pass rule of a provider block, which
+    belongs directly ahead of its deny rule (A.4.7) and is not counted there.
+    """
+    names = [rule.name for rule in order]
+    position = names.index(name)
+    for index, rule in enumerate(order[:position]):
+        if rule.name == exempt_directly_above and index == position - 1:
+            continue
+        if may_allow_same_traffic(rule, traffic):
+            return rule.name
+    return None
 
 
 def unreferenced(
