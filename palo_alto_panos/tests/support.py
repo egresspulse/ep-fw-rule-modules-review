@@ -127,6 +127,7 @@ class FakeClock:
     """A clock that moves only when a test or a fake sleep moves it."""
 
     def __init__(self) -> None:
+        """Keep what the double needs; nothing is sent yet."""
         self.now = 1000.0
         self.sleeps: List[float] = []
 
@@ -159,6 +160,7 @@ class ScriptedWire:
         cost: float = 0.0,
         repeat_last: bool = False,
     ) -> None:
+        """Keep what the double needs; nothing is sent yet."""
         self.steps = list(steps)
         self.sent: List[Sent] = []
         self.timeouts: List[float] = []
@@ -244,6 +246,7 @@ class ReplayWire:
     """
 
     def __init__(self, name: str, api_key: Optional[str] = FAKE_API_KEY) -> None:
+        """Keep what the double needs; nothing is sent yet."""
         path = RECORDINGS / name
         self.recording = json.loads(path.read_text(encoding="ascii"))
         self.exchanges: List[Dict[str, Any]] = list(self.recording["exchanges"])

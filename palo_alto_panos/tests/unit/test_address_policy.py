@@ -36,6 +36,7 @@ class Recorder:
     """A wire factory and a resolver that record how they were used."""
 
     def __init__(self, addresses: List[str]) -> None:
+        """Keep the addresses to answer with."""
         self.addresses = addresses
         self.lookups: List[str] = []
         self.built: List[str] = []
@@ -138,6 +139,7 @@ def test_name_that_does_not_resolve_is_unreachable() -> None:
     """A failed lookup is UNREACHABLE, retryable, and nothing is built."""
 
     def failing(host: str, port: int, seconds_left: float) -> List[str]:
+        """Fail every lookup."""
         raise OSError("no such name")
 
     built: List[str] = []
@@ -183,6 +185,7 @@ def test_wire_connects_to_the_given_address_and_checks_the_host_name(
     """
 
     def no_lookup(*args: Any, **kwargs: Any) -> Any:
+        """Fail the test: no lookup may happen."""
         raise AssertionError("the wire must not resolve the host again")
 
     server = SlowTlsServer(folder, _ok)

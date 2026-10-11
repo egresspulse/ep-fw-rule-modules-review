@@ -8,6 +8,8 @@ plain `pytest` run fails on a breach without any tool configuration.
 
 from __future__ import annotations
 
+import ast
+import re
 from pathlib import Path
 from typing import Iterator
 
@@ -44,3 +46,31 @@ def test_every_file_of_the_module_is_ascii() -> None:
         if not data.isascii():
             offenders.append(str(path.relative_to(MODULE_ROOT)))
     assert offenders == []
+
+
+def test_every_function_and_class_has_a_docstring() -> None:
+    """PYTHON.md (PEP 257), conformance finding 21: nested ones included."""
+    missing = []
+    for folder in ("src", "tests"):
+        for path in sorted((MODULE_ROOT / folder).rglob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                kinds = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+                if isinstance(node, kinds) and ast.get_docstring(node) is None:
+                    missing.append(f"{path.name}:{node.lineno} {node.name}")
+    assert missing == []
+
+
+def test_annotations_use_the_typing_forms() -> None:
+    """PYTHON.md: `List[str]`, `FrozenSet[str]`, `Optional[X]`, not builtins."""
+    builtin = re.compile(r"(?<![\w.])(frozenset|list|dict|tuple|set|type)\[")
+    union_none = re.compile(r"\w \| None\b")
+    found = []
+    for folder in ("src", "tests"):
+        for path in sorted((MODULE_ROOT / folder).rglob("*.py")):
+            text = path.read_text(encoding="utf-8")
+            for number, line in enumerate(text.splitlines(), start=1):
+                code = line.split("#", 1)[0]
+                if builtin.search(code) or union_none.search(code):
+                    found.append(f"{path.name}:{number}")
+    assert found == []

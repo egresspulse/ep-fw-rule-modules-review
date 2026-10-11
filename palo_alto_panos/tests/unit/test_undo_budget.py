@@ -29,6 +29,7 @@ class TimedFirewall(FakeFirewall):
     """A fake firewall that records the timeout of every request."""
 
     def __init__(self) -> None:
+        """Keep the clock the wire advances."""
         super().__init__()
         self.timeouts: list = []
 

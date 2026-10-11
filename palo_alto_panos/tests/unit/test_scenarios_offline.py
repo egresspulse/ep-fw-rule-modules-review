@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Iterator, Tuple
+from typing import Iterator, List, Optional, Tuple
 
 import pytest
 import scenarios
@@ -61,7 +61,7 @@ def fake_settings() -> BenchSettings:
     )
 
 
-def fake_bench(record_dir: Path | None = None) -> Tuple[Bench, FakeFirewall]:
+def fake_bench(record_dir: Optional[Path] = None) -> Tuple[Bench, FakeFirewall]:
     """Return a bench on a fresh fake firewall that looks like the lab."""
     fw = FakeFirewall()
     fw.add_running_rule(allow_rule("lab-allow-outbound"))
@@ -77,7 +77,7 @@ def fake_bench(record_dir: Path | None = None) -> Tuple[Bench, FakeFirewall]:
     return bench, fw
 
 
-def run_names(fw: FakeFirewall) -> list[str]:
+def run_names(fw: FakeFirewall) -> List[str]:
     """Return every name of the run left anywhere on the fake."""
     found = []
     for config in (fw.candidate, fw.running):
@@ -209,6 +209,7 @@ def test_p13_scope_sees_a_change_outside_the_run(lab: Bench) -> None:
     original = lab.adapter.apply_block_rule
 
     def apply_and_disturb(ctx, payload):  # type: ignore[no-untyped-def]
+        """Apply, then change a rule outside the run."""
         result = original(ctx, payload)
         rule = fw.running.rule("lab-allow-outbound")
         assert rule is not None
@@ -247,10 +248,12 @@ def test_p9_fails_when_the_fault_does_not_hold() -> None:
     original = bench.recorder.refuse
 
     def once(match, outcome):  # type: ignore[no-untyped-def]
+        """Register a refusal that holds for one attempt only."""
         refusal = original(match, outcome)
         seen = {"hits": 0}
 
         def first_only(request):  # type: ignore[no-untyped-def]
+            """Match the first attempt only."""
             if match(request) and seen["hits"] == 0:
                 seen["hits"] += 1
                 return True

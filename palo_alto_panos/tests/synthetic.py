@@ -216,6 +216,7 @@ def staged_block(fw: FakeFirewall) -> None:
     """The block of `block_payload` is in the candidate only, staged by us."""
 
     def change(config: Any) -> None:
+        """Make the change as the other administrator."""
         for kind, entry in written_objects():
             config.objects(kind)[entry["@name"]] = entry
         config.rules.insert(0, written_rule())
@@ -231,6 +232,7 @@ def _with_jobs(
     """Return a set-up that numbers jobs from `first`."""
 
     def setup(fw: FakeFirewall) -> None:
+        """Prepare the fake firewall for the scenario."""
         fw.next_job = first
         fw.job_polls = polls
         fw.job_result = result
@@ -242,6 +244,7 @@ def _chain(*steps: Callable[[FakeFirewall], None]) -> Callable[[FakeFirewall], N
     """Return a set-up that runs several set-ups in turn."""
 
     def setup(fw: FakeFirewall) -> None:
+        """Prepare the fake firewall for the scenario."""
         for step in steps:
             step(fw)
 

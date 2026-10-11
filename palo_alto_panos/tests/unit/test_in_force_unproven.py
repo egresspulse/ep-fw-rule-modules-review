@@ -45,6 +45,7 @@ def test_commit_succeeded_and_read_back_failed_is_in_force_unproven(
     original = fw._commit
 
     def commit_then_refuse_reads(admin: str, cmd: str) -> Any:
+        """Refuse the reads that follow the commit."""
         outcome = original(admin, cmd)
         _refuse_running_reads(fw, answer)
         return outcome
@@ -71,6 +72,7 @@ def test_removal_activated_with_its_proof_missing_is_in_force_unproven() -> None
     original = fw._commit
 
     def commit_then_refuse_reads(admin: str, cmd: str) -> Any:
+        """Refuse the reads that follow the commit."""
         outcome = original(admin, cmd)
         _refuse_running_reads(fw, REFUSAL)
         return outcome

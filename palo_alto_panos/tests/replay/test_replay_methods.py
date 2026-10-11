@@ -52,6 +52,7 @@ def test_capabilities_sends_nothing() -> None:
     """A.4.1: the descriptor is static and reports the section 1.1 values."""
 
     def no_wire(ca_pem: str, address: str) -> ReplayWire:
+        """Fail the test: no wire may be built."""
         raise AssertionError("capabilities must not build a transport")
 
     caps = PaloAltoPanosAdapter(no_wire).capabilities()
@@ -469,6 +470,7 @@ class SwitchWire:
     """A wire whose recording can be replaced between two calls."""
 
     def __init__(self, inner: Any) -> None:
+        """Start with the given recording."""
         self.inner = inner
 
     def send(

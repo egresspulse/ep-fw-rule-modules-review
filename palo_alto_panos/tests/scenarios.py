@@ -487,6 +487,7 @@ def p9_clean_failure(bench: Bench) -> None:
     rules_path = f"/restapi/{bench.settings.rest_version}/Policies/SecurityRules"
 
     def rule_create(seen: Seen) -> bool:
+        """Match every attempt of this rule's create."""
         return (
             seen.method == "POST"
             and seen.path == rules_path
@@ -529,6 +530,7 @@ def p10_provider_block(bench: Bench) -> None:
     deny, allow = bench.name("p10", "deny"), bench.name("p10", "pass")
 
     def exempt(address: str, part: str) -> Dict[str, str]:
+        """Return an exempt source of this scenario."""
         return {"kind": "ip", "value": address, "object_name": bench.name("p10", part)}
 
     payload = bench.block("p10", rule_name=deny, pass_rule_name=allow)
@@ -606,6 +608,7 @@ def p14_read_back_refused(bench: Bench) -> None:
     committed = {"seen": False}
 
     def read_after_commit(seen: Seen) -> bool:
+        """Match the reads in force sent after the commit."""
         if seen.is_commit():
             committed["seen"] = True
             return False
@@ -651,6 +654,7 @@ class _Lines(logging.Handler):
     """Keep log lines in memory, never shown, for the key check."""
 
     def __init__(self) -> None:
+        """Collect every line at DEBUG and above."""
         super().__init__(logging.DEBUG)
         self.lines: List[str] = []
 

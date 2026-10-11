@@ -341,6 +341,7 @@ def test_destination_kinds_are_written_as_given() -> None:
     """A.6: `ip` becomes a host mask, `cidr` and `fqdn` stay as given."""
 
     def destination_fields(kind: str, value: str) -> Dict[str, Any]:
+        """Return the object fields of one destination."""
         destination = {"kind": kind, "value": value, "object_name": DST_OBJECT}
         plan = translate.plan_block(block_payload(destination=destination), settings())
         return plan.objects[1].fields

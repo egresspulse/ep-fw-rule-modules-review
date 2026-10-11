@@ -60,6 +60,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, answer: Any) -> UrllibWire:
     built = UrllibWire("unused")
 
     def opened(*args: Any, **kwargs: Any) -> Any:
+        """Return the canned answer instead of a connection."""
         return answer
 
     monkeypatch.setattr(built._opener, "open", opened)
@@ -72,6 +73,7 @@ class Answer(io.BytesIO):
     status = 200
 
     def __init__(self, body: bytes, **headers: str) -> None:
+        """Keep the canned body."""
         super().__init__(body)
         self.headers = Message()
         for name, value in headers.items():

@@ -62,6 +62,7 @@ def test_lock_released_during_the_backoff_lets_the_removal_finish() -> None:
     original = clock.sleep
 
     def release(seconds: float) -> None:
+        """Release the lock after the first refusal."""
         original(seconds)
         fw.commit_lock = None
 

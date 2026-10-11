@@ -55,6 +55,7 @@ class Lab:
     """A loopback TLS server and the certificates around it."""
 
     def __init__(self, folder: Path, highest: ssl.TLSVersion) -> None:
+        """Keep the server settings."""
         key, cert = make_certificate(folder, "server")
         _, other = make_certificate(folder, "other")
         self.ca_pem = cert.read_text(encoding="ascii")

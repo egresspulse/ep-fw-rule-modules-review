@@ -129,12 +129,14 @@ def settings_from_environment(
         )
 
     def value(name: str) -> str:
+        """Return an optional setting or its default."""
         for key, default, _ in OPTIONAL_VARIABLES:
             if key == name:
                 return environ.get(name) or default
         raise KeyError(name)
 
     def read(name: str) -> str:
+        """Read a file a variable names, as ASCII."""
         path = Path(environ[name])
         try:
             return path.read_text(encoding="ascii")
@@ -272,6 +274,7 @@ class RecordingWire:
     """
 
     def __init__(self, inner: Wire, secrets: Sequence[str]) -> None:
+        """Keep what this object needs; nothing is sent yet."""
         self.inner = inner
         self._secrets = list(secrets)
         self.seen: List[Seen] = []
@@ -385,6 +388,7 @@ class Client:
         sleep: Callable[[float], None],
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        """Keep what this object needs; nothing is sent yet."""
         self._wire = wire
         self._settings = settings
         self._key = key
@@ -675,6 +679,7 @@ class Bench:
         record_dir: Optional[Path] = None,
         marker: str = LAB_MARKER,
     ) -> None:
+        """Keep what this object needs; nothing is sent yet."""
         self.settings = settings
         self._wire_for = wire_for
         self._resolver = resolver
@@ -702,6 +707,7 @@ class Bench:
         settings = self.settings
 
         def factory(ca_pem: str, address: str) -> Wire:
+            """Point the recording wire at a new transport; return it."""
             self.recorder.inner = self._wire_for(ca_pem, address)
             return self.recorder
 

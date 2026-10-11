@@ -17,6 +17,7 @@ import re
 from dataclasses import dataclass, field
 from typing import (
     AbstractSet,
+    FrozenSet,
     Any,
     Dict,
     List,
@@ -113,6 +114,7 @@ class ValidationFailure(Exception):
     """The context or a payload is not acceptable; carries the reason."""
 
     def __init__(self, detail: str) -> None:
+        """Keep the reason for the result's detail."""
         super().__init__(detail)
         self.detail = detail
 
@@ -583,7 +585,7 @@ def _description(payload: Mapping[str, Any]) -> str:
 
 
 def _common(
-    payload: Any, settings: Settings, allowed: frozenset[str]
+    payload: Any, settings: Settings, allowed: FrozenSet[str]
 ) -> Tuple[str, str, ObjectSpec, ObjectSpec, str, bool]:
     """Validate the fields the two payloads share.
 

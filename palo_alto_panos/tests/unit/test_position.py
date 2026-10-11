@@ -35,6 +35,7 @@ def _move_in_force(fw: FakeFirewall, name: str, index: int) -> None:
     """Move a rule as a second administrator and commit that change."""
 
     def change(config: Any) -> None:
+        """Move the rule in the candidate configuration."""
         entry = config.rule(name)
         config.rules.remove(entry)
         config.rules.insert(index, entry)
@@ -108,6 +109,7 @@ def test_read_back_with_an_allow_rule_above_is_conflict_and_not_undone() -> None
     rules_node = "/rulebase/security/rules</xpath>"
 
     def order_with_allow_on_top(request: Any) -> Any:
+        """Answer the node read with an allow rule on top."""
         fw.running.rules.insert(0, allow_rule("late-allow"))
         answer = fw._answer(request)
         fw.running.rules.pop(0)

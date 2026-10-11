@@ -67,6 +67,7 @@ def test_rule_in_force_that_differs_is_not_reported_enforced() -> None:
     rules_node = "/rulebase/security/rules</xpath>"
 
     def narrowed(request: Any) -> Any:
+        """Narrow the rule as another administrator."""
         entry = fw.running.rule(RULES[1])
         assert entry is not None
         saved = dict(entry)
@@ -133,6 +134,7 @@ def test_read_back_that_fails_after_the_job_is_in_force_unproven() -> None:
     original = fw._commit
 
     def commit_then_refuse(admin: str, cmd: str) -> Any:
+        """Answer the commit, then refuse later reads."""
         outcome = original(admin, cmd)
         fw.fail(
             lambda r: r.is_xml("op", "<running>"),

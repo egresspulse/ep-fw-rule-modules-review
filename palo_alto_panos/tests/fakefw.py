@@ -294,6 +294,7 @@ class FakeFirewall:
             text = match
 
             def matcher(request: Request) -> bool:
+                """Match a request whose target holds the text."""
                 return text in request.target()
 
             match = matcher

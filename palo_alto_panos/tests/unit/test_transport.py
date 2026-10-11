@@ -76,6 +76,7 @@ def test_retry_delay_uses_full_jitter_between_zero_and_the_ceiling() -> None:
     drawn: List[Any] = []
 
     def jitter(low: float, high: float) -> float:
+        """Return the upper bound, so waits are predictable."""
         drawn.append((low, high))
         return high / 2
 
@@ -88,6 +89,7 @@ def test_retry_after_is_honoured_over_the_backoff() -> None:
     """A.7: a `Retry-After` value replaces the drawn wait."""
 
     def never(low: float, high: float) -> float:
+        """Fail the test: no wait may happen."""
         raise AssertionError("jitter must not be drawn")
 
     assert retry_delay(1, 3.0, never) == 3.0
@@ -347,6 +349,7 @@ def fake_open(result: Any) -> Any:
     """Return a stand-in for `OpenerDirector.open` that raises or returns."""
 
     def opened(request: Any, timeout: Optional[float] = None) -> Any:
+        """Return the canned answer instead of a connection."""
         if isinstance(result, BaseException):
             raise result
         return result
@@ -360,6 +363,7 @@ class FakeAnswer(io.BytesIO):
     status = 200
 
     def __init__(self, body: bytes) -> None:
+        """Keep the canned answer."""
         super().__init__(body)
         self.headers = Message()
         self.headers["Content-Type"] = "application/json"
@@ -467,16 +471,20 @@ class Trickle:
     headers = Message()
 
     def __init__(self, clock: List[float]) -> None:
+        """Keep the canned answer."""
         self._clock = clock
 
     def read(self, size: int) -> bytes:
+        """Return the canned body."""
         self._clock[0] += 2.0
         return b"x"
 
     def __enter__(self) -> "Trickle":
+        """Enter the context of the canned answer."""
         return self
 
     def __exit__(self, *args: object) -> None:
+        """Leave the context; nothing to close."""
         return None
 
 

@@ -190,6 +190,7 @@ class _Abort(Exception):
     """Carries a `_Failure` from a step to the public method. Never escapes."""
 
     def __init__(self, failure: _Failure) -> None:
+        """Keep the failure that ends the call."""
         super().__init__(failure.detail)
         self.failure = failure
 
@@ -377,6 +378,7 @@ class PaloAltoPanosAdapter:
         info: Dict[str, Optional[str]] = {}
 
         def body(call: _Call) -> RuleResult:
+            """Run the steps of this method; `_run` classifies how they end."""
             request = translate.list_rules(call.settings)
             verdict, _, _ = self._rest(call, request)
             if not verdict.ok:
@@ -413,6 +415,7 @@ class PaloAltoPanosAdapter:
         """
 
         def body(call: _Call) -> RuleResult:
+            """Run the steps of this method; `_run` classifies how they end."""
             plan = translate.plan_block(rule_payload, call.settings)
             call.rule_name = plan.rule.name
             if plan.activate:
@@ -463,6 +466,7 @@ class PaloAltoPanosAdapter:
         """
 
         def body(call: _Call) -> RuleResult:
+            """Run the steps of this method; `_run` classifies how they end."""
             name = translate.check_name(rule_id, "rule_id", call.settings.prefix)
             call.rule_name = name
             self._require_admin(call)
@@ -485,6 +489,7 @@ class PaloAltoPanosAdapter:
         """
 
         def body(call: _Call) -> RuleResult:
+            """Run the steps of this method; `_run` classifies how they end."""
             plan = translate.plan_block(rule_payload, call.settings)
             name = plan.rule.name
             call.rule_name = name
@@ -540,6 +545,7 @@ class PaloAltoPanosAdapter:
         rules: List[ManagedRule] = []
 
         def body(call: _Call) -> RuleResult:
+            """Run the steps of this method; `_run` classifies how they end."""
             prefix = call.settings.prefix
             for view in self._list_rules(call):
                 if view.name.startswith(prefix):
@@ -565,6 +571,7 @@ class PaloAltoPanosAdapter:
         """
 
         def body(call: _Call) -> RuleResult:
+            """Run the steps of this method; `_run` classifies how they end."""
             plan = translate.plan_provider_block(block_payload, call.settings)
             call.rule_name = plan.deny.name
             if plan.activate:
@@ -584,6 +591,7 @@ class PaloAltoPanosAdapter:
         """
 
         def body(call: _Call) -> RuleResult:
+            """Run the steps of this method; `_run` classifies how they end."""
             prefix = call.settings.prefix
             deny = translate.check_name(rule_name, "rule_name", prefix)
             allow = translate.check_name(pass_rule_name, "pass_rule_name", prefix)
@@ -610,6 +618,7 @@ class PaloAltoPanosAdapter:
         """
 
         def body(call: _Call) -> RuleResult:
+            """Run the steps of this method; `_run` classifies how they end."""
             self._require_admin(call)
             staged = self._managed_candidates(call)
             names = [rule.name for rule in staged]
@@ -938,6 +947,7 @@ class PaloAltoPanosAdapter:
         verified = [False]
 
         def body(call: _Call) -> RuleResult:
+            """Run the steps of this method; `_run` classifies how they end."""
             if call.settings.credential_kind == "user_password":
                 refusal = self._obtain_key(call)
                 if refusal is not None:
@@ -998,6 +1008,7 @@ class PaloAltoPanosAdapter:
         """Send a REST request; renew the key once if the answer asks for it."""
 
         def read(reply: Reply) -> Tuple[Verdict, Any]:
+            """Read one answer of this API into a verdict."""
             return self._read_rest(call, reply)
 
         return self._exchange(call, request, read, {"Accept": "application/json"})
@@ -1008,6 +1019,7 @@ class PaloAltoPanosAdapter:
         """Send an XML API request; renew the key once if the answer asks."""
 
         def read(reply: Reply) -> Tuple[Verdict, Optional[xmlapi.XmlAnswer]]:
+            """Read one answer of this API into a verdict."""
             return self._read_xml(call, reply)
 
         return self._exchange(call, request, read, {})
@@ -1028,6 +1040,7 @@ class PaloAltoPanosAdapter:
         """
 
         def send() -> Reply:
+            """Send the request once with the key held now."""
             keyed = dict(headers)
             keyed[KEY_HEADER] = self._key(call)
             return call.transport.send(request, call.deadline, keyed)
@@ -1346,6 +1359,7 @@ class PaloAltoPanosAdapter:
         settings = call.settings
 
         def reread() -> bool:
+            """Tell whether a create of unknown fate left the planned entry."""
             entry = self._read_object(call, spec.kind, spec.name)
             return entry is not None and translate.object_matches(spec, entry)
 
@@ -1360,6 +1374,7 @@ class PaloAltoPanosAdapter:
         settings = call.settings
 
         def reread() -> bool:
+            """Tell whether a create of unknown fate left the planned entry."""
             entry = self._read_rule(call, spec.name)
             if entry is None:
                 return False

@@ -535,6 +535,7 @@ class Deadline:
     """The time budget of one call (A.2.11), on an injected clock."""
 
     def __init__(self, clock: Callable[[], float], seconds: float) -> None:
+        """Start the budget now, on the given clock."""
         self._clock = clock
         self._end = clock() + seconds
 

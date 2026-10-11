@@ -1381,6 +1381,7 @@ def test_no_vendor_answer_makes_a_method_raise(answer: WireResponse) -> None:
     ctx = make_context()
 
     def fresh() -> PaloAltoPanosAdapter:
+        """Return a new adapter on the same wire."""
         clock = FakeClock()
         return adapter_with(
             ScriptedWire([answer], clock=clock, repeat_last=True), clock, 30
@@ -1527,6 +1528,7 @@ def test_unexpected_exception_is_vendor_error_without_its_message(
     """
 
     def broken(*args: Any, **kwargs: Any) -> Any:
+        """Raise the way a broken parser would."""
         raise RuntimeError(f"broken with {FAKE_API_KEY}")
 
     monkeypatch.setattr(translate_module, "plan_block", broken)

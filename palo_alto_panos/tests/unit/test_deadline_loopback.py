@@ -109,6 +109,7 @@ def test_name_resolution_that_outlasts_the_deadline_is_a_timeout(
     calls: List[Tuple[Any, ...]] = []
 
     def slow_lookup(*args: Any, **kwargs: Any) -> Any:
+        """Take longer than the deadline to answer."""
         calls.append(args)
         import time as clock
 
