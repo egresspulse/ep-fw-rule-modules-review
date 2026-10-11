@@ -15,6 +15,7 @@ from support import (
     DST_OBJECT,
     FAKE_API_KEY,
     FAKE_PASSWORD,
+    LOADABLE_CA_PEM,
     REQUEST_ID,
     RULE,
     SRC_OBJECT,
@@ -43,7 +44,12 @@ from palo_alto_panos import (
     IncompleteListError,
     PaloAltoPanosAdapter,
 )
-from palo_alto_panos.transport import LOGGER_NAME, WireFailure, WireResponse
+from palo_alto_panos.transport import (
+    LOGGER_NAME,
+    UrllibWire,
+    WireFailure,
+    WireResponse,
+)
 
 TIMED_OUT = WireFailure("timeout", "no answer")
 REFUSED = WireFailure("unreachable", "refused", sent=False)
@@ -805,6 +811,55 @@ def test_api_key_echoed_by_the_firewall_is_redacted_in_the_result() -> None:
     assert FAKE_API_KEY not in text
     assert "***REDACTED***" in result.vendor_response.excerpt
     assert result.vendor_response.vendor_code == "3"
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["N3-SECRET-KEY-value\n", "N3-SECRET-KEY-value\r\n", "N3-SECRET-KEY-value\n "],
+)
+def test_api_key_with_a_line_break_at_its_end_is_validation(
+    key: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Security item N3: a key ending in a line break is VALIDATION, unsent.
+
+    The pilot's pattern ended in "$", which also matches before a final line
+    break; the key reached the HTTP library, whose exception quoted it. Every
+    method must now return VALIDATION without a request, and neither the
+    result nor a log line may hold the key.
+    """
+    ctx = make_context(credentials={"kind": "api_key", "api_key": key})
+    wire = ScriptedWire([])
+    adapter = adapter_with(wire)
+    calls = [
+        lambda: adapter.health_check(ctx),
+        lambda: adapter.apply_block_rule(ctx, block_payload()),
+        lambda: adapter.remove_block_rule(ctx, RULE),
+        lambda: adapter.activate(ctx),
+        lambda: adapter.authenticate(ctx),
+    ]
+    with caplog.at_level(logging.DEBUG, logger=LOGGER_NAME):
+        results = [call() for call in calls]
+    assert wire.sent == []
+    for result in results:
+        assert result.error_class == "VALIDATION"
+        assert "N3-SECRET-KEY" not in json.dumps(result.to_dict())
+    assert "N3-SECRET-KEY" not in caplog.text
+
+
+def test_wire_turns_an_unsendable_header_into_a_failure_without_the_key() -> None:
+    """Security item N3, backstop: the HTTP library's refusal is not raised.
+
+    A header value with a line break makes `http.client` raise an error that
+    quotes the value. The wire returns a failure that names no value, before
+    any connection is made.
+    """
+    wire = UrllibWire(LOADABLE_CA_PEM)
+    outcome = wire.send(
+        "https://192.0.2.1/api/", "POST", {"X-PAN-KEY": "N3-KEY\n"}, None, 5.0
+    )
+    assert isinstance(outcome, WireFailure)
+    assert (outcome.kind, outcome.sent) == ("invalid", False)
+    assert "N3-KEY" not in outcome.detail
 
 
 # --- verify, list, health ------------------------------------------------------

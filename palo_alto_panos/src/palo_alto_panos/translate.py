@@ -88,7 +88,10 @@ _ADMIN = re.compile(r"^[A-Za-z0-9._@-]{1,63}$")
 _HOST = re.compile(r"^[A-Za-z0-9.-]{1,253}$")
 _FQDN_LABEL = re.compile(r"^[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?$")
 # A value that travels in an HTTP header must hold no control character and
-# no space, or it could end the header and begin another.
+# no space, or it could end the header and begin another. Every pattern of
+# this module is applied with `fullmatch`: with `match`, a "$" also matches
+# before a final line break, which let an API key ending in a line break
+# through to the HTTP library (security item N3).
 _HEADER_SAFE = re.compile(r"^[\x21-\x7e]+$")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -218,7 +221,7 @@ def check_name(value: Any, what: str, prefix: str) -> str:
         raise ValidationFailure(
             f"{what} is longer than {assumptions.NAME_MAX_LENGTH} characters"
         )
-    if not _NAME.match(value) or _NAME_NEVER.search(value):
+    if not _NAME.fullmatch(value) or _NAME_NEVER.search(value):
         raise ValidationFailure(
             f"{what} holds a character outside: {assumptions.NAME_ALLOWED_CHARACTERS}"
         )
@@ -245,7 +248,7 @@ def _base_url(mgmt_url: Any) -> str:
     if parts.path not in ("", "/") or parts.query or parts.fragment:
         raise ValidationFailure("mgmt_url must be scheme, host and port only")
     host = parts.hostname or ""
-    if not _HOST.match(host) and not _is_ip(host):
+    if not _HOST.fullmatch(host) and not _is_ip(host):
         raise ValidationFailure("mgmt_url has no valid host")
     literal = f"[{host}]" if ":" in host else host
     return f"https://{literal}" + (f":{port}" if port is not None else "")
@@ -253,7 +256,7 @@ def _base_url(mgmt_url: Any) -> str:
 
 def header_safe(value: str) -> bool:
     """Tell whether a value can travel in an HTTP header as it is."""
-    return bool(_HEADER_SAFE.match(value))
+    return bool(_HEADER_SAFE.fullmatch(value))
 
 
 def _is_ip(value: str) -> bool:
@@ -323,7 +326,7 @@ def settings_from_context(ctx: Context) -> Settings:
         raise ValidationFailure("ca_pem must hold at least one PEM certificate")
     kind, api_key, username, password = _credentials(ctx)
     prefix = _text(ctx.managed_prefix, "managed_prefix", limit=32)
-    if not _NAME.match(prefix):
+    if not _NAME.fullmatch(prefix):
         raise ValidationFailure("managed_prefix holds a character names cannot hold")
     options = ctx.vendor_options
     if not isinstance(options, Mapping):
@@ -332,10 +335,10 @@ def settings_from_context(ctx: Context) -> Settings:
     if unknown:
         raise ValidationFailure(f"unknown vendor_options key: {', '.join(unknown)}")
     vsys = options.get("vsys", DEFAULT_VSYS)
-    if not isinstance(vsys, str) or not _VSYS.match(vsys):
+    if not isinstance(vsys, str) or not _VSYS.fullmatch(vsys):
         raise ValidationFailure("vendor_options.vsys is not a valid name")
     rest_version = options.get("rest_version")
-    if not isinstance(rest_version, str) or not _REST_VERSION.match(rest_version):
+    if not isinstance(rest_version, str) or not _REST_VERSION.fullmatch(rest_version):
         raise ValidationFailure(
             "vendor_options.rest_version is required, in the form v<major>.<minor>"
         )
@@ -344,7 +347,7 @@ def settings_from_context(ctx: Context) -> Settings:
         log_setting = _text(log_setting, "vendor_options.log_setting", limit=63)
     commit_admin = options.get("commit_admin", username)
     if commit_admin is not None and (
-        not isinstance(commit_admin, str) or not _ADMIN.match(commit_admin)
+        not isinstance(commit_admin, str) or not _ADMIN.fullmatch(commit_admin)
     ):
         raise ValidationFailure("vendor_options.commit_admin is not a valid name")
     mode = ctx.placement.mode
@@ -412,7 +415,9 @@ def _fqdn_value(value: Any) -> str:
     """
     if not isinstance(value, str) or not value or len(value) > 253:
         raise ValidationFailure("destination.value is not a host name")
-    if _is_ip(value) or not all(_FQDN_LABEL.match(part) for part in value.split(".")):
+    if _is_ip(value) or not all(
+        _FQDN_LABEL.fullmatch(part) for part in value.split(".")
+    ):
         raise ValidationFailure("destination.value is not a host name")
     return value
 
@@ -825,7 +830,7 @@ def _count(value: Any) -> Optional[int]:
         return None
     if isinstance(value, int):
         return value
-    if isinstance(value, str) and _COUNT.match(value):
+    if isinstance(value, str) and _COUNT.fullmatch(value):
         return int(value)
     return None
 

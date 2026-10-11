@@ -34,6 +34,7 @@ from urllib.parse import quote, urlencode
 from . import assumptions
 from .classify import (
     FAILURE_DEADLINE,
+    FAILURE_INVALID,
     FAILURE_TIMEOUT,
     FAILURE_TLS,
     FAILURE_UNREACHABLE,
@@ -247,6 +248,11 @@ class UrllibWire:
             return WireFailure(FAILURE_UNREACHABLE, "no connection", False)
         except (OSError, http.client.HTTPException) as error:
             return _failure_from(error)
+        except ValueError:
+            # The HTTP library refuses a header or URL it cannot send, and its
+            # message quotes the value, which may be a key. Nothing of the
+            # message is kept (security item N3); nothing was sent.
+            return WireFailure(FAILURE_INVALID, "the request could not be sent", False)
 
 
 def _lower(headers: Any) -> Dict[str, str]:
@@ -313,7 +319,7 @@ def parse_retry_after(value: Optional[str], now: float) -> Optional[float]:
     if value is None:
         return None
     text = value.strip()
-    if _SECONDS.match(text):
+    if _SECONDS.fullmatch(text):
         return float(text)
     try:
         moment = email.utils.parsedate_to_datetime(text)
@@ -346,7 +352,7 @@ def should_retry(outcome: WireOutcome, request: HttpRequest) -> bool:
     left, and one the vendor refused for rate, is always safe to repeat.
     """
     if isinstance(outcome, WireFailure):
-        if outcome.kind == FAILURE_TLS:
+        if outcome.kind in (FAILURE_TLS, FAILURE_INVALID):
             return False
         return (not outcome.sent) or request.retry_ambiguous
     if outcome.status == assumptions.HTTP_STATUS_RATE_LIMITED:

@@ -84,12 +84,16 @@ FAILURE_TIMEOUT = "timeout"
 FAILURE_DEADLINE = "deadline"
 FAILURE_UNREACHABLE = "unreachable"
 FAILURE_TLS = "tls"
+# The request could not be put on the wire as built (a value the HTTP library
+# refuses). Validation should have refused it first; this is the backstop.
+FAILURE_INVALID = "invalid"
 
 _FAILURE_CLASS = {
     FAILURE_TIMEOUT: TIMEOUT,
     FAILURE_DEADLINE: TIMEOUT,
     FAILURE_UNREACHABLE: UNREACHABLE,
     FAILURE_TLS: TLS,
+    FAILURE_INVALID: VALIDATION,
 }
 
 # Outcomes of a commit job.
@@ -148,7 +152,7 @@ def _as_int(value: Any) -> Optional[int]:
         return value
     # A vendor code is a few ASCII digits. Anything longer or stranger is not
     # converted, so that a hostile answer cannot make the conversion fail.
-    if isinstance(value, str) and _CODE.match(value.strip()):
+    if isinstance(value, str) and _CODE.fullmatch(value.strip()):
         return int(value.strip())
     return None
 

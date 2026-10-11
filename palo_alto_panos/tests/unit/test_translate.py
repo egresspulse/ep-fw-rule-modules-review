@@ -144,6 +144,29 @@ def test_tls_floor_option_is_refused_as_an_unknown_key() -> None:
             settings(vendor_options=options(tls_min_version=value))
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"vsys": "vsys1\n"},
+        {"rest_version": "v11.1\n"},
+        {"commit_admin": "ep-firewall-svc\n"},
+    ],
+)
+def test_values_ending_in_a_line_break_are_refused(bad: Dict[str, Any]) -> None:
+    """Security item N3: no pattern lets a final line break through."""
+    with pytest.raises(ValidationFailure):
+        settings(vendor_options=options(**bad))
+
+
+def test_name_and_host_ending_in_a_line_break_are_refused() -> None:
+    """Security item N3: the same for a name, a host and a header value."""
+    with pytest.raises(ValidationFailure):
+        translate.check_name("EP-rule\n", "rule_name", "EP-")
+    with pytest.raises(ValidationFailure):
+        settings(mgmt_url="https://fw.lab.example\n")
+    assert translate.header_safe("KEY\n") is False
+
+
 def test_rest_version_is_required() -> None:
     """Section 1.2: `rest_version` has no default."""
     with pytest.raises(ValidationFailure, match="rest_version"):
