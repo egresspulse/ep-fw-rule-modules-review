@@ -825,9 +825,13 @@ class PaloAltoPanosAdapter:
         try:
             answer = xmlapi.parse_answer(reply.body)
         except xmlapi.XmlRefusedError as refused:
+            # An answer the guard refuses is classified by its HTTP status and
+            # its raw text: the verified role refusal is plain text with HTTP
+            # 403 (section 1.5). The text is redacted and cut with the detail.
             answer = None
+            raw = reply.body.decode("utf-8", errors="replace")
             verdict = classify_xml(
-                reply.status, None, None, str(refused), at_keygen=at_keygen
+                reply.status, None, None, f"{refused}: {raw}", at_keygen=at_keygen
             )
         else:
             verdict = classify_xml(

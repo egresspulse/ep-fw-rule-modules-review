@@ -5,18 +5,27 @@ here and nowhere else. The functions take plain values (an HTTP status, a
 parsed JSON body, the attributes of an XML answer) and return a `Verdict`;
 they perform no input or output.
 
-Rules that the table leaves open, and how they are settled:
+How the table is read (OD-ERRTABLE, decided by the Client on 2026-10-11):
 
-* The REST error code in the body decides. The code of a cause is read only
-  when its module is `panui_mgmt`, because the vendor states that only then
-  the code belongs to the documented error table; the vendor's own example
-  of a missing query parameter carries cause code 7 from another module and
-  is a bad request, not a missing object.
-* A cause from `panui_mgmt` refines the generic bad request (code 3) only:
-  7 or 13 make it `NOT_FOUND`, 8 makes it `CONFLICT`.
-* An answer without any code falls back to the HTTP status. A bare 404 is
-  `VENDOR_ERROR`, never `NOT_FOUND`: a wrong path must not look like an
-  absent rule.
+* The top-level REST error code decides the class. A cause code is read
+  only when its module is `panui_mgmt`, and only to refine the generic bad
+  request (code 3): cause 7 or 13 gives `NOT_FOUND`, cause 8 `CONFLICT`. A
+  malformed request can therefore never be reported as an absent rule.
+  Cause 10 ("reference count not zero") is read only by the adapter, on a
+  refused delete of an object, and means "leave the object".
+* A REST code the table does not name is `VENDOR_ERROR`, whatever its
+  causes say.
+* The row "a lock held by another administrator" is a condition, not a
+  code; it is recognised by the text of the answer (V1.5, assumed).
+* An XML API answer of HTTP 403 whose text says "not authorized for user
+  role" is `PERMISSION_DENIED` (VERIFIED on PAN-OS 11.1.15, 2026-10-09;
+  the answer carried no status and no code). The answer to an invalid,
+  expired or revoked key is not yet recorded (V1.12); the module's
+  candidate for it is in `assumptions.py`. Any other XML 403 is
+  `VENDOR_ERROR`.
+* An answer without any code falls back to the HTTP status, as
+  `assumptions.py` records under V1.7. A bare 404 is `VENDOR_ERROR`, never
+  `NOT_FOUND`: a wrong path must not look like an absent rule.
 """
 
 from __future__ import annotations
@@ -175,11 +184,17 @@ def classify_failure(kind: str, detail: str) -> Verdict:
     return _failed(error_class, None, None, detail)
 
 
+# The text of the XML API refusal of a missing role privilege. VERIFIED on
+# PAN-OS 11.1.15, 2026-10-09: "API Error: Type [config] not authorized for
+# user role." with HTTP 403 and no status or code (fact sheet v2, item 11).
+ROLE_REFUSAL_MARKER = "not authorized for user role"
+
+
 def _classify_status(http_status: int, detail: str) -> Verdict:
     """Classify an answer that carries no vendor code, by HTTP status alone."""
-    if http_status == 401:
+    if http_status == assumptions.HTTP_STATUS_STALE_KEY:
         return _failed(AUTH_FAILED, http_status, None, detail, stale_key=True)
-    if http_status == 403:
+    if http_status == assumptions.HTTP_STATUS_FORBIDDEN:
         return _failed(PERMISSION_DENIED, http_status, None, detail)
     if http_status == assumptions.HTTP_STATUS_RATE_LIMITED:
         return _failed(RATE_LIMITED, http_status, None, detail)
@@ -222,14 +237,9 @@ def _rest_error_class(code: int, cause_codes: List[int], text: str) -> str:
             if _CAUSE_CODE_CLASS.get(cause) in (NOT_FOUND, CONFLICT):
                 return _CAUSE_CODE_CLASS[cause]
         return VALIDATION
-    if code in _REST_CODE_CLASS:
-        return _REST_CODE_CLASS[code]
-    # A REST code the table does not name: a documented cause may still say
-    # what happened; otherwise it is "any other answer".
-    for cause in cause_codes:
-        if cause in _CAUSE_CODE_CLASS:
-            return _CAUSE_CODE_CLASS[cause]
-    return VENDOR_ERROR
+    # OD-ERRTABLE: a REST code the table does not name is "any other
+    # answer", whatever its causes say.
+    return _REST_CODE_CLASS.get(code, VENDOR_ERROR)
 
 
 def classify_rest(http_status: int, body: Any) -> Verdict:
@@ -304,12 +314,13 @@ def classify_xml(
         return _failed(LOCKED, http_status, xml_code, detail)
     if code == 403 or http_status == 403:
         lowered = text.lower()
-        if any(mark in lowered for mark in assumptions.INVALID_CREDENTIAL_MARKERS):
+        if ROLE_REFUSAL_MARKER in lowered:
+            # A missing privilege: a renewed key would be refused the same.
+            return _failed(PERMISSION_DENIED, http_status, xml_code, detail)
+        if any(mark in lowered for mark in assumptions.INVALID_KEY_MARKERS):
             return _failed(AUTH_FAILED, http_status, xml_code, detail, stale_key=True)
-        # The vendor uses 403 for a refused key and for missing rights alike.
-        # Without a text that names the key it is a privilege problem, and a
-        # renewed key is still worth one attempt.
-        return _failed(PERMISSION_DENIED, http_status, xml_code, detail, stale_key=True)
+        # Section 1.5: an XML 403 that matches neither text is VENDOR_ERROR.
+        return _failed(VENDOR_ERROR, http_status, xml_code, detail)
     if code is not None and code in _CAUSE_CODE_CLASS:
         return _failed(_CAUSE_CODE_CLASS[code], http_status, xml_code, detail)
     if code is None and xml_status is None:

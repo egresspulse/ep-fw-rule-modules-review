@@ -878,7 +878,9 @@ def test_rule_in_force_but_disabled_is_conflict_not_enforced() -> None:
 def test_running_read_that_fails_is_not_taken_for_absent() -> None:
     """An error that is not "no such rule" must not read as `absent`."""
     denied = xml_answer(
-        "<response status='error' code='403'><msg>Unauthorized</msg></response>", 403
+        "<response status='error' code='403'>"
+        "<msg>API Error: Type [op] not authorized for user role.</msg></response>",
+        403,
     )
     result = adapter_with(ScriptedWire([denied])).verify_status(make_context(), RULE)
     assert (result.succeeded, result.error_class) == (False, "PERMISSION_DENIED")
@@ -1550,3 +1552,20 @@ def test_unexpected_exception_is_vendor_error_without_its_message(
     assert result.error_class == "VENDOR_ERROR"
     assert "RuntimeError" in (result.error_detail or "")
     assert FAKE_API_KEY not in json.dumps(result.to_dict())
+
+
+def test_plain_text_role_refusal_is_permission_denied_without_renewal() -> None:
+    """Section 1.5, VERIFIED form: HTTP 403, plain text, no status, no code.
+
+    With a user and password, a missing privilege must not cost a key
+    request: the answer is classified on its text and not renewed.
+    """
+    refusal = WireResponse(
+        403, {}, b"API Error: Type [config] not authorized for user role."
+    )
+    wire = ScriptedWire([xml_answer(KEY_ANSWER), refusal])
+    result = adapter_with(wire).verify_status(password_context(), RULE)
+    assert result.error_class == "PERMISSION_DENIED"
+    assert result.retryable is False
+    keygens = [t for t in wire.targets() if "type=keygen" in t[1]]
+    assert len(keygens) == 1

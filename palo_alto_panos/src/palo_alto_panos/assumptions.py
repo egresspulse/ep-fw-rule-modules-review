@@ -155,6 +155,14 @@ JOB_TYPES_COMMIT = ("Commit",)
 # assumed, a request refused for rate uses 429; the vendor documents no rate
 # limit and no such answer.
 HTTP_STATUS_RATE_LIMITED = 429
+# Assumed: an answer of HTTP 401 without a body code is a key the firewall
+# no longer accepts, worth one renewal (A.4.2). Source: none for PAN-OS.
+HTTP_STATUS_STALE_KEY = 401
+# VERIFIED in part on PAN-OS 11.1.15, 2026-10-09: a REST request for a
+# resource the role disables was answered with HTTP 403 (fact sheet v2,
+# item 5); its body was not recorded. Without a body code, 403 is taken as a
+# missing privilege.
+HTTP_STATUS_FORBIDDEN = 403
 # Assumed: a read by name of something that does not exist is answered with
 # the REST error code 5 (classified NOT_FOUND) or with a success that holds
 # no entry. Source: the vendor's error table ("Not found. The requested
@@ -238,11 +246,18 @@ RULE_NEGATE_ON = "yes"
 # rule order and accepts the refusal only when the rule is where it belongs.
 MOVE_NOOP_CAUSE_CODES = (14,)
 
-# A refused key. Assumed: the XML API answers a key it does not accept with
-# code 403 and a text holding this fragment. Source: the vendor's error table
-# describes 403 as "including invalid key or insufficient admin access
-# rights" and gives no text that tells the two apart.
-INVALID_CREDENTIAL_MARKERS = ("invalid credential",)
+# ---------------------------------------------------------------------------
+# V1.12  The XML API answer to an invalid, an expired and a revoked key.
+# ---------------------------------------------------------------------------
+# Not recorded on any device. The role refusal ("not authorized for user
+# role", HTTP 403) is VERIFIED and lives in classify.py. Assumed, as the
+# candidate for the second text of section 1.5: an XML answer of HTTP 403
+# whose text holds this fragment is a key the firewall does not accept
+# (AUTH_FAILED, renewed once with a user and password). Source: the vendor's
+# error table describes 403 as "including invalid key or insufficient admin
+# access rights" and gives no text; the fragment is a guess to be replaced
+# by the text the lab records. Any other XML 403 is VENDOR_ERROR.
+INVALID_KEY_MARKERS = ("invalid credential",)
 
 # The number of addresses one FQDN object resolves to. Source: a vendor
 # knowledge base article written for PAN-OS 7.1 and higher; not re-confirmed
