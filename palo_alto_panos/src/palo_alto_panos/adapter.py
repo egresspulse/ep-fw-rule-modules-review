@@ -129,6 +129,10 @@ SUPPORTED_VERSIONS = ("11.1", "11.2", "12.1")
 # share is left (A.2.8 within A.2.11).
 DEFAULT_UNDO_SHARE = 0.2
 
+# OD-COMMIT-UNKNOWN: the time, in seconds, after which the Client's platform
+# settles a commit of unknown fate with verify_status, when it sets none.
+DEFAULT_RETRY_AFTER_SECONDS = 900
+
 # The wait between two reads of a commit job. A choice of the module.
 JOB_POLL_SECONDS = 2.0
 
@@ -167,6 +171,10 @@ class _Failure:
     state: str = STATE_FAILED
     activation_id: Optional[str] = None
     settled: bool = False
+    # OD-COMMIT-UNKNOWN: the time after which to settle with verify_status,
+    # and the names this call staged, which stay staged.
+    retry_after_seconds: Optional[int] = None
+    staged: Optional[Tuple[str, ...]] = None
 
 
 class _Abort(Exception):
@@ -231,6 +239,7 @@ class PaloAltoPanosAdapter:
         *,
         deadline_seconds: float = DEFAULT_DEADLINE_SECONDS,
         undo_share: float = DEFAULT_UNDO_SHARE,
+        retry_after_seconds: int = DEFAULT_RETRY_AFTER_SECONDS,
         address_allow_list: Sequence[str] = (),
         resolver: Optional[Resolver] = None,
         clock: Callable[[], float] = time.monotonic,
@@ -252,6 +261,10 @@ class PaloAltoPanosAdapter:
                 0.2 (OD-UNDO-BUDGET). The forward steps stop when only this
                 share is left; what the undo cannot finish is named in
                 `error_detail` and `created_objects`.
+            retry_after_seconds: the time after which the caller should
+                settle with `verify_status` a commit request whose fate is
+                unknown (OD-COMMIT-UNKNOWN), default 900; it is returned as
+                `retry_after_seconds` of such a result.
             address_allow_list: the networks (CIDR text, for example
                 "10.20.0.0/16") the address of `mgmt_url` must fall in
                 (OD-ADDR). Empty allows every address the fixed rule does
@@ -269,6 +282,9 @@ class PaloAltoPanosAdapter:
         """
         self._deadline_seconds = _positive_seconds(deadline_seconds, "deadline_seconds")
         self._undo_share = _share(undo_share, "undo_share")
+        self._retry_after_seconds = _whole_seconds(
+            retry_after_seconds, "retry_after_seconds"
+        )
         self._wire_factory: WireFactory = wire_factory or UrllibWire
         self._allow = tuple(
             ipaddress.ip_network(entry, strict=False) for entry in address_allow_list
@@ -384,8 +400,15 @@ class PaloAltoPanosAdapter:
                 view = translate.rule_view(existing)
                 call.observed = self._observed(call, view)
                 self._require_match(call, plan.rule, view, "present")
+                planned = [plan.rule.name] + [spec.name for spec in plan.objects]
                 return self._present(
-                    call, [plan.rule], [], plan.rule.name, positions, plan.activate
+                    call,
+                    [plan.rule],
+                    [],
+                    plan.rule.name,
+                    positions,
+                    plan.activate,
+                    planned,
                 )
             self._require_anchor(call)
             for spec in missing:
@@ -397,7 +420,10 @@ class PaloAltoPanosAdapter:
             self._check_staged_positions(call, positions, placed=plan.rule.name)
             if not plan.activate:
                 return self._done(call, STATE_STAGED, rule_id=plan.rule.name)
-            return self._activate(call, [plan.rule], [], plan.rule.name, positions)
+            staged = [step.name for step in call.undo]
+            return self._activate(
+                call, [plan.rule], [], plan.rule.name, positions, staged
+            )
 
         request_id = translate.peek_request_id(rule_payload)
         return self._run(ctx, "apply_block_rule", request_id, body)
@@ -552,7 +578,7 @@ class PaloAltoPanosAdapter:
 
         def body(call: _Call) -> RuleResult:
             self._require_admin(call)
-            job = self._commit(call)
+            job = self._commit(call, [])
             if job is not None:
                 self._await_job(call, job)
             return self._done(call, STATE_ENFORCED, activation_id=job)
@@ -667,6 +693,8 @@ class PaloAltoPanosAdapter:
         """
         detail = failure.detail
         created = [step.name for step in call.undo if step.created_object]
+        if failure.staged is not None:
+            created = list(failure.staged)
         # Once an activation may have run, its changes stay (A.2.6, D2).
         kept = (STATE_IN_FORCE_UNPROVEN, STATE_ACTIVATING)
         if not call.keep_staged and failure.state not in kept:
@@ -686,6 +714,7 @@ class PaloAltoPanosAdapter:
             error_detail=redact_and_cut(detail, call.secrets, MAX_RETURNED_CHARACTERS),
             activation_id=failure.activation_id,
             created_objects=created,
+            retry_after_seconds=failure.retry_after_seconds,
             vendor_response=call.last,
             observed=call.observed,
         )
@@ -1212,30 +1241,60 @@ class PaloAltoPanosAdapter:
         settings = call.settings
         self._move(call, name, settings.placement_mode, settings.anchor)
 
-    def _delete(self, call: _Call, request: HttpRequest, *, in_use_ok: bool) -> None:
-        """Send one delete; "not found" is success.
+    def _delete(self, call: _Call, request: HttpRequest, *, in_use_ok: bool) -> bool:
+        """Send one delete; "not found" is success. True when it deleted.
 
         With `in_use_ok`, an object the firewall refuses to delete because
         something still refers to it is left in place without an error: the
-        module deletes only what nothing uses any more.
+        module deletes only what nothing uses any more (A.4.5, OD-ERRTABLE
+        cause 10).
         """
         verdict, _, _ = self._rest(call, request)
-        if verdict.ok or verdict.error_class == NOT_FOUND:
-            return
+        if verdict.ok:
+            return True
+        if verdict.error_class == NOT_FOUND:
+            return False
         if in_use_ok and CAUSE_REFERENCE_COUNT in verdict.cause_codes:
-            return
+            return False
         raise self._stop(verdict, request.label)
 
-    def _commit(self, call: _Call) -> Optional[str]:
+    def _commit(self, call: _Call, staged: Sequence[str]) -> Optional[str]:
         """Send the partial commit; return the job id, or None for no-op.
 
         From the moment a commit may have been accepted the call keeps what
         it staged: `keep_staged` stops the undo steps.
+
+        OD-COMMIT-UNKNOWN: a commit request whose fate is unknown (sent, and
+        no answer, a 5xx, or a 2xx the module cannot read) is not repeated
+        and nothing is undone. The call returns the fault with `retryable:
+        true`, the names it staged (`staged`) in `created_objects` and
+        `error_detail`, and `retry_after_seconds`, after which the caller
+        settles the state with `verify_status`.
         """
         admin = call.settings.commit_admin
         verdict, answer, reply = self._xml(call, xmlapi.commit_request(admin))
         if not verdict.ok or answer is None:
-            call.keep_staged = call.keep_staged or reply.fate_unknown()
+            status = reply.status
+            unreadable = answer is None and status is not None and 200 <= status < 300
+            if reply.fate_unknown() or unreadable:
+                call.keep_staged = True
+                names = ", ".join(staged) or "none"
+                detail = (
+                    f"commit: {verdict.detail}; the fate of the commit request is "
+                    "unknown: it is not repeated and nothing is undone; staged: "
+                    f"{names}; settle with verify_status after "
+                    f"{self._retry_after_seconds} seconds"
+                )
+                error_class = verdict.error_class or VENDOR_ERROR
+                raise _Abort(
+                    _Failure(
+                        error_class,
+                        True,
+                        detail,
+                        retry_after_seconds=self._retry_after_seconds,
+                        staged=tuple(staged),
+                    )
+                )
             raise self._stop(verdict, "commit")
         if xmlapi.nothing_to_commit(answer):
             return None
@@ -1388,6 +1447,7 @@ class PaloAltoPanosAdapter:
         rule_id: str,
         positions: Sequence[_Position],
         activate: bool,
+        staged: Sequence[str],
     ) -> RuleResult:
         """Report a rule that was found as asked; no rule or object is written.
 
@@ -1409,7 +1469,7 @@ class PaloAltoPanosAdapter:
         self._check_staged_positions(call, positions)
         if activate:
             return self._activate(
-                call, present, absent, rule_id, positions, already_present=True
+                call, present, absent, rule_id, positions, staged, already_present=True
             )
         job = self._own_commit_job(call)
         state = STATE_STAGED if job is None else STATE_ACTIVATING
@@ -1424,11 +1484,17 @@ class PaloAltoPanosAdapter:
         absent: Sequence[str],
         rule_id: str,
         positions: Sequence[_Position],
+        staged: Sequence[str],
         *,
         already_present: bool = False,
     ) -> RuleResult:
-        """Commit, wait for the job, and read the result back (A.2.6)."""
-        job = self._commit(call)
+        """Commit, wait for the job, and read the result back (A.2.6).
+
+        `staged` names what this activation is for, for a commit of unknown
+        fate: what the call staged, or the plan's rules and objects when the
+        call met them staged already (decision D4).
+        """
+        job = self._commit(call, list(staged))
         if job is not None:
             self._await_job(call, job)
         self._read_back_after(call, job, present, absent, positions)
@@ -1505,13 +1571,15 @@ class PaloAltoPanosAdapter:
         addresses = [n for view in views for n in view.sources + view.destinations]
         services = [n for view in views for n in view.services]
         prefix = settings.prefix
+        deleted: List[str] = list(staged)
         for name in staged:
             self._delete(call, translate.delete_rule(settings, name), in_use_ok=False)
         for kind, used in ((KIND_ADDRESS, addresses), (KIND_SERVICE, services)):
             for name in translate.unreferenced(used, others, prefix, kind):
                 request = translate.delete_object(settings, kind, name)
-                self._delete(call, request, in_use_ok=True)
-        job = self._commit(call)
+                if self._delete(call, request, in_use_ok=True):
+                    deleted.append(name)
+        job = self._commit(call, deleted or list(names))
         if job is not None:
             self._await_job(call, job)
         self._read_back_after(call, job, [], names)
@@ -1556,8 +1624,10 @@ class PaloAltoPanosAdapter:
         absent = [] if plan.allow is not None else [plan.pass_rule_name]
         positions = _provider_positions(call.settings, plan)
         if len(call.undo) == before:
+            planned = [spec.name for spec in present]
+            planned += [spec.name for spec in plan.shared_objects + plan.exempt_objects]
             return self._present(
-                call, present, absent, rule_id, positions, plan.activate
+                call, present, absent, rule_id, positions, plan.activate, planned
             )
         # A.4.7: on every call the pass rule must sit directly ahead of the
         # deny rule, and no other allow rule may sit above the deny rule.
@@ -1570,7 +1640,8 @@ class PaloAltoPanosAdapter:
         self._check_staged_positions(call, positions, placed=placed)
         if not plan.activate:
             return self._done(call, STATE_STAGED, rule_id=rule_id)
-        return self._activate(call, present, absent, rule_id, positions)
+        staged = [step.name for step in call.undo]
+        return self._activate(call, present, absent, rule_id, positions, staged)
 
     def _settle_pass_rule(
         self,
@@ -1777,6 +1848,15 @@ def _provider_positions(
         _Position(plan.deny.name, traffic, exempt_above=plan.pass_rule_name),
         _Position(plan.pass_rule_name, ahead_of=plan.deny.name),
     ]
+
+
+def _whole_seconds(value: int, name: str) -> int:
+    """Check a whole number of seconds given to the constructor."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be a whole number of seconds")
+    if value <= 0:
+        raise ValueError(f"{name} must be positive")
+    return value
 
 
 def _share(value: float, name: str) -> float:

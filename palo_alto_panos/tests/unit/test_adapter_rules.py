@@ -427,7 +427,8 @@ def test_commit_whose_fate_is_unknown_is_sent_once_and_nothing_is_undone() -> No
     commits = [t for _, t in wire.targets() if "type=commit" in t]
     assert len(commits) == 1
     assert deleted(wire) == []
-    assert result.created_objects == [SRC_OBJECT, DST_OBJECT, SVC_OBJECT]
+    assert result.created_objects == [SRC_OBJECT, DST_OBJECT, SVC_OBJECT, RULE]
+    assert result.retry_after_seconds == 900
 
 
 def test_commit_that_never_left_is_retried_and_then_undone() -> None:
