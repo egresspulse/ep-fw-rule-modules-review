@@ -53,11 +53,19 @@ _NAMES = "|".join(sorted(re.escape(name) for name in _SECRET_NAMES))
 _FORM_PAIR = re.compile(rf"(?i)(?<![A-Za-z0-9_-])({_NAMES})=([^&\s\"'<>]*)")
 # "name": "value" in JSON text.
 _JSON_PAIR = re.compile(rf'(?i)("(?:{_NAMES})"\s*:\s*)"(?:[^"\\]|\\.)*"')
-# Name: value in a header dump.
-_HEADER_PAIR = re.compile(rf"(?im)^(\s*(?:{_NAMES})\s*:\s*)(.+)$")
+# Name: value in a header dump. Only spaces and tabs around the name and the
+# colon: a class that also matched line breaks would let every line start of
+# a run of blank lines scan the rest of the text (security item S-N1).
+_HEADER_PAIR = re.compile(rf"(?im)^([ \t]*(?:{_NAMES})[ \t]*:[ \t]*)(.*)$")
 # <name>value</name> in an XML answer (the key request answers this way); the
-# start tag may carry attributes or spaces, the end tag a space.
-_XML_PAIR = re.compile(rf"(?is)(<({_NAMES})(?:\s[^<>]*)?>)(.*?)(</\2\s*>)")
+# start tag may carry attributes or spaces, the end tag a space. The value is
+# text and any tag other than this element's own start or end tag (so a
+# CDATA section stays inside), matched without a lazy scan to the end of the
+# text: a start tag with no end tag fails at the next tag of its name instead
+# of rescanning the rest for every occurrence (security item S-N1).
+_XML_PAIR = re.compile(
+    rf"(?is)(<({_NAMES})(?:\s[^<>]*)?>)([^<]*(?:<(?!/?\2[\s>/])[^<]*)*)(</\2\s*>)"
+)
 
 
 def _spellings(secret: str) -> Set[str]:
@@ -106,10 +114,17 @@ def _redact_text(text: str, forms: List[str]) -> str:
     """Redact one string by value and then by name."""
     for form in forms:
         text = text.replace(form, MARKER)
-    text = _XML_PAIR.sub(rf"\g<1>{MARKER}\g<4>", text)
-    text = _JSON_PAIR.sub(rf'\g<1>"{MARKER}"', text)
-    text = _HEADER_PAIR.sub(rf"\g<1>{MARKER}", text)
-    return _FORM_PAIR.sub(rf"\g<1>={MARKER}", text)
+    # Each pattern needs one character to match at all; a text without it is
+    # left alone, which keeps a 4 MiB answer of blank lines cheap (S-N1).
+    if "<" in text:
+        text = _XML_PAIR.sub(rf"\g<1>{MARKER}\g<4>", text)
+    if '"' in text:
+        text = _JSON_PAIR.sub(rf'\g<1>"{MARKER}"', text)
+    if ":" in text:
+        text = _HEADER_PAIR.sub(rf"\g<1>{MARKER}", text)
+    if "=" in text:
+        text = _FORM_PAIR.sub(rf"\g<1>={MARKER}", text)
+    return text
 
 
 def _walk(value: Any, forms: List[str]) -> Any:
