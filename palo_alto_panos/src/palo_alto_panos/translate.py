@@ -1297,6 +1297,24 @@ def allow_rule_above(
     return None
 
 
+def pairs_as_pass_rule(allow: RuleView, deny: RuleView) -> bool:
+    """Tell whether `allow` is the pass rule of the provider block `deny`.
+
+    A.4.7, conformance C4: the pass rule allows, is enabled, and has the
+    destinations and services of its deny rule; the deny rule drops traffic
+    from any source. Only such a rule, directly ahead of its deny rule, is
+    exempt from the position check of that deny rule.
+    """
+    return (
+        allow.action == assumptions.RULE_ACTION_ALLOW
+        and allow.enabled
+        and deny.action == assumptions.RULE_ACTION_DROP
+        and deny.sources == (ANY,)
+        and set(allow.destinations) == set(deny.destinations)
+        and set(allow.services) == set(deny.services)
+    )
+
+
 def unreferenced(
     names: Sequence[str], others: Sequence[RuleView], prefix: str, field: str
 ) -> List[str]:

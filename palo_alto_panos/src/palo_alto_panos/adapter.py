@@ -715,7 +715,9 @@ class PaloAltoPanosAdapter:
                 )
             ) from None
         in_force = {rule.name: rule for rule in order}
+        as_staged = {rule.name: rule for rule in staged}
         names = [rule.name for rule in order]
+        prefix = call.settings.prefix
         faults: List[Tuple[str, str, str]] = []
         for rule in staged:
             running = in_force.get(rule.name)
@@ -728,15 +730,31 @@ class PaloAltoPanosAdapter:
                     (CONFLICT, rule.name, "differs in " + "/".join(differing))
                 )
                 continue
-            if running.action == assumptions.RULE_ACTION_ALLOW:
-                continue
             index = names.index(rule.name)
-            above = names[index - 1] if index > 0 else None
-            exempt = (
-                above
-                if above is not None and above.startswith(call.settings.prefix)
-                else None
-            )
+            if running.action == assumptions.RULE_ACTION_ALLOW:
+                # Conformance C4: a managed allow rule is the pass rule of a
+                # provider block and must sit directly ahead of its deny rule.
+                after = order[index + 1] if index + 1 < len(order) else None
+                if (
+                    after is None
+                    or not after.name.startswith(prefix)
+                    or not translate.pairs_as_pass_rule(running, after)
+                ):
+                    faults.append(
+                        (CONFLICT, rule.name, "not directly ahead of its deny rule")
+                    )
+                continue
+            # Only the paired pass rule, as staged, directly above is exempt.
+            above = order[index - 1] if index > 0 else None
+            exempt: Optional[str] = None
+            if (
+                above is not None
+                and above.name.startswith(prefix)
+                and translate.pairs_as_pass_rule(above, running)
+                and above.name in as_staged
+                and not translate.rule_differences(as_staged[above.name], above)
+            ):
+                exempt = above.name
             blocker = translate.allow_rule_above(
                 order, rule.name, translate.rule_traffic(running), exempt
             )
