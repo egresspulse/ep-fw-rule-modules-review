@@ -9,8 +9,6 @@ secret behind.
 
 from __future__ import annotations
 
-from typing import List, Optional
-
 # The largest answer the module reads, in bytes. A larger one is refused
 # before it is parsed, which also bounds the memory a parse can take
 # (security finding F5).
@@ -24,21 +22,3 @@ MAX_LIST_ENTRIES = 10_000
 # answer excerpt, the error detail, a name or member read from the firewall,
 # and the model, serial and version of the health check.
 MAX_RETURNED_CHARACTERS = 1024
-
-
-def bounded(text: str) -> str:
-    """Return a text of firewall origin cut to the returned-string ceiling.
-
-    The caller has already redacted the text; this cut comes after.
-    """
-    return text[:MAX_RETURNED_CHARACTERS]
-
-
-def bounded_or_none(text: Optional[str]) -> Optional[str]:
-    """Return `bounded(text)`, or None for None."""
-    return None if text is None else bounded(text)
-
-
-def bounded_list(texts: List[str]) -> List[str]:
-    """Return a list of firewall strings, each cut to the ceiling."""
-    return [bounded(text) for text in texts]
