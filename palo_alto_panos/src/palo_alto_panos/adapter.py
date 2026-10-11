@@ -1657,15 +1657,26 @@ class PaloAltoPanosAdapter:
         """Say how an object in force differs from the plan, or None.
 
         Read with the operational read of 1.3 (C1, assumed xpath). "No such
-        node" for an object of a rule in force means the object is missing.
+        node" answers a missing object and a wrong path alike (V1.4), and
+        the object xpath is not verified, so it proves nothing: it is an
+        unsettled VENDOR_ERROR (conformance R2-C4), which after a commit
+        makes the result `in_force_unproven`.
         """
         request = xmlapi.running_object_request(
             call.settings.vsys, spec.kind, spec.name
         )
         verdict, answer, _ = self._xml(call, request)
-        if answer is None or (not verdict.ok and not xmlapi.no_such_node(answer)):
+        if answer is None:
             raise self._stop(verdict, request.label)
-        entry = xmlapi.parse_running_object(answer, spec.name) if verdict.ok else None
+        if not verdict.ok:
+            if xmlapi.no_such_node(answer):
+                detail = (
+                    f"the read of object {spec.name} in force answered No such "
+                    "node; the path may be wrong (object_node_xpath, V1.4)"
+                )
+                raise _Abort(_Failure(VENDOR_ERROR, False, detail))
+            raise self._stop(verdict, request.label)
+        entry = xmlapi.parse_running_object(answer, spec.name)
         if entry is None:
             return f"object {spec.name} is not in force"
         if not translate.object_matches(spec, entry):

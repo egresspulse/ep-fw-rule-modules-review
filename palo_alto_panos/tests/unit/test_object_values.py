@@ -55,13 +55,13 @@ def test_verify_status_sees_a_changed_service_port() -> None:
     assert SVC_OBJECT in (result.error_detail or "")
 
 
-def test_verify_status_sees_a_missing_object_in_force() -> None:
-    """C1: an object of the rule that the read does not find is CONFLICT."""
+def test_verify_status_with_no_such_node_for_an_object_is_vendor_error() -> None:
+    """C1, R2-C4: "No such node" for an object proves nothing: VENDOR_ERROR."""
     fw = FakeFirewall()
     block_in_force(fw)
     del fw.running.addresses[DST_OBJECT]
     result = adapter_with(fw).verify_status(make_context(), block_payload())
-    assert (result.succeeded, result.error_class) == (False, "CONFLICT")
+    assert (result.succeeded, result.error_class) == (False, "VENDOR_ERROR")
     assert DST_OBJECT in (result.error_detail or "")
 
 
