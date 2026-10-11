@@ -598,18 +598,135 @@ class PaloAltoPanosAdapter:
     def activate(self, ctx: Context) -> RuleResult:
         """Commit everything the module's administrator has staged (A.4.9).
 
-        One partial commit, one job. "There are no changes to commit." is
-        success.
+        One partial commit, one job, then the proof of OD-ACTIVATE: the
+        managed rules are listed and each is read back from the running
+        configuration (content against the staged rule, and position);
+        `enforced` only when every managed rule is in force and in its
+        place, otherwise the first fault, with every managed rule that is
+        not proved named. "There are no changes to commit." gets the same
+        proof. When the activation step fails (OD-BATCH) the batch stays
+        staged and the result names every managed rule that is staged and
+        not in force, in `error_detail` and `created_objects`.
         """
 
         def body(call: _Call) -> RuleResult:
             self._require_admin(call)
-            job = self._commit(call, [])
-            if job is not None:
-                self._await_job(call, job)
+            staged = self._managed_candidates(call)
+            names = [rule.name for rule in staged]
+            try:
+                job = self._commit(call, names)
+                if job is not None:
+                    self._await_job(call, job)
+            except _Abort as stop:
+                raise self._batch_failure(call, stop.failure, staged) from None
+            self._prove_batch(call, job)
             return self._done(call, STATE_ENFORCED, activation_id=job)
 
         return self._run(ctx, "activate", None, body)
+
+    def _managed_candidates(self, call: _Call) -> List[RuleView]:
+        """Return the managed rules of the candidate configuration, in order."""
+        prefix = call.settings.prefix
+        return [rule for rule in self._list_rules(call) if rule.name.startswith(prefix)]
+
+    def _batch_failure(
+        self, call: _Call, failure: _Failure, staged: Sequence[RuleView]
+    ) -> _Abort:
+        """Name the managed rules a failed activation leaves staged (OD-BATCH).
+
+        A refused commit (a lock) or a failed job leaves the batch staged;
+        the Rules Engine removes or retries the rules. A commit of unknown
+        fate and a job still running keep their own result.
+        """
+        if failure.state != STATE_FAILED or failure.retry_after_seconds is not None:
+            return _Abort(failure)
+        if failure.error_class not in (LOCKED, ACTIVATION_FAILED):
+            return _Abort(failure)
+        call.deadline = call.overall
+        try:
+            in_force = {rule.name: rule for rule in self._rules_in_force(call)}
+            names = [
+                rule.name
+                for rule in staged
+                if rule.name not in in_force
+                or translate.rule_differences(rule, in_force[rule.name])
+            ]
+            which = "staged and not in force"
+        except _Abort:
+            names = [rule.name for rule in staged]
+            which = "staged (the rules in force could not be read)"
+        listed = ", ".join(names) or "none"
+        detail = f"{failure.detail}; the batch stays staged; {which}: {listed}"
+        return _Abort(
+            dataclasses.replace(
+                failure, retryable=True, detail=detail, staged=tuple(names)
+            )
+        )
+
+    def _prove_batch(self, call: _Call, job: Optional[str]) -> None:
+        """Read every managed rule back after the activation (OD-ACTIVATE).
+
+        Content: the rule in force equals the staged rule in every match
+        field. Position: no enabled allow rule that may match sits above a
+        managed rule that drops, except a managed allow rule directly above
+        it (the pass rule of a provider block). A read that does not
+        complete is `in_force_unproven`.
+        """
+        call.deadline = call.overall
+        try:
+            staged = self._managed_candidates(call)
+            order = self._rules_in_force(call)
+        except _Abort as stop:
+            if stop.failure.settled:
+                raise
+            done = f"job {job}" if job is not None else "nothing left to commit"
+            detail = (
+                f"the activation succeeded ({done}) and the proof of the managed "
+                f"rules is missing: {stop.failure.detail}"
+            )
+            raise _Abort(
+                _Failure(
+                    stop.failure.error_class,
+                    True,
+                    detail,
+                    STATE_IN_FORCE_UNPROVEN,
+                    job,
+                )
+            ) from None
+        in_force = {rule.name: rule for rule in order}
+        names = [rule.name for rule in order]
+        faults: List[Tuple[str, str, str]] = []
+        for rule in staged:
+            running = in_force.get(rule.name)
+            if running is None:
+                faults.append((VENDOR_ERROR, rule.name, "not in force"))
+                continue
+            differing = translate.rule_differences(rule, running)
+            if differing:
+                faults.append(
+                    (CONFLICT, rule.name, "differs in " + "/".join(differing))
+                )
+                continue
+            if running.action == assumptions.RULE_ACTION_ALLOW:
+                continue
+            index = names.index(rule.name)
+            above = names[index - 1] if index > 0 else None
+            exempt = (
+                above
+                if above is not None and above.startswith(call.settings.prefix)
+                else None
+            )
+            blocker = translate.allow_rule_above(
+                order, rule.name, translate.rule_traffic(running), exempt
+            )
+            if blocker is not None:
+                faults.append((CONFLICT, rule.name, f"below allow rule {blocker}"))
+        if faults:
+            listed = "; ".join(f"{name}: {why}" for _, name, why in faults)
+            detail = f"not every managed rule is proved in force: {listed}"
+            raise _Abort(
+                _Failure(faults[0][0], False, detail, activation_id=job, settled=True)
+            )
 
     def _address_refusal(self, address: IpAddress) -> Optional[str]:
         """Say why the module refuses to connect to an address, or None.
@@ -726,8 +843,10 @@ class PaloAltoPanosAdapter:
         if not call.keep_staged and failure.state not in kept:
             left = self._undo_all(call)
             # OD-UNDO-BUDGET: whatever could not be undone, rule or object,
-            # is named in both places.
-            created = left
+            # is named in both places. A failure that names what stays
+            # staged (OD-BATCH) keeps those names.
+            if failure.staged is None:
+                created = left
             if left:
                 detail = f"{detail}; not undone: {', '.join(left)}"
         return RuleResult(

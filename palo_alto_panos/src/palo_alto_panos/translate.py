@@ -1083,8 +1083,8 @@ class Traffic:
     destination_names: Tuple[str, ...]
     destination_networks: Optional[Tuple[Network, ...]]
     service_names: Tuple[str, ...]
-    protocol: str
-    port: int
+    protocol: Optional[str]
+    port: Optional[int]
 
 
 def _networks(spec: ObjectSpec) -> Optional[Tuple[Network, ...]]:
@@ -1133,6 +1133,26 @@ def provider_traffic(settings: Settings, plan: ProviderPlan) -> Traffic:
         service_names=(service.name,),
         protocol=protocol,
         port=port,
+    )
+
+
+def rule_traffic(view: RuleView) -> Traffic:
+    """Return the traffic of a deny rule as far as its own fields tell.
+
+    Used by `activate()`, which has no payload: the members are names whose
+    addresses and ports the module does not resolve, so every rule above
+    that allows a named member counts as a possible match.
+    """
+    return Traffic(
+        from_zones=view.lists.get("from", ()),
+        to_zones=view.lists.get("to", ()),
+        source_names=view.sources,
+        source_networks=None,
+        destination_names=view.destinations,
+        destination_networks=None,
+        service_names=view.services,
+        protocol=None,
+        port=None,
     )
 
 
@@ -1191,7 +1211,7 @@ def _services_may_overlap(members_of_rule: Tuple[str, ...], traffic: Traffic) ->
         if member == ANY or member in traffic.service_names:
             return True
         known = assumptions.PREDEFINED_SERVICES.get(member)
-        if known is None:
+        if known is None or traffic.protocol is None:
             return True
         protocol, ports = known
         if protocol == traffic.protocol and traffic.port in ports:
