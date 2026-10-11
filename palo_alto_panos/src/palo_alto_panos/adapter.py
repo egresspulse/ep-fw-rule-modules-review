@@ -2009,16 +2009,19 @@ class PaloAltoPanosAdapter:
             if set(view.sources) == set(plan.allow.sources):
                 return []
             request = translate.replace_rule(settings, plan.allow)
-            verdict, _, _ = self._rest(call, request)
+            verdict, _, reply = self._rest(call, request)
+            restore = translate.restore_entry(settings, resource, "PUT", entry)
+            # Conformance C2 (A.2.8): a PUT whose fate is unknown may have
+            # changed the rule, so its undo is registered as well.
+            if verdict.ok or reply.fate_unknown():
+                call.undo.append(_Undo(name, (restore,)))
             if not verdict.ok:
                 raise self._stop(verdict, f"{request.label} {name}")
-            restore = translate.restore_entry(settings, resource, "PUT", entry)
-            call.undo.append(_Undo(name, (restore,)))
             return [s for s in view.sources if s not in plan.allow.sources]
-        self._delete(call, translate.delete_rule(settings, name), in_use_ok=False)
         restore = translate.restore_entry(settings, resource, "POST", entry)
         ahead = translate.move_rule(settings, name, "before", plan.deny.name)
-        call.undo.append(_Undo(name, (restore, ahead)))
+        request = translate.delete_rule(settings, name)
+        self._delete_with_undo(call, request, name, (restore, ahead))
         return list(view.sources)
 
     def _drop_unused_addresses(self, call: _Call, names: Sequence[str]) -> None:
@@ -2033,18 +2036,9 @@ class PaloAltoPanosAdapter:
         others = self._list_rules(call)
         unused = translate.unreferenced(names, others, settings.prefix, KIND_ADDRESS)
         for name in unused:
-            entry = self._read_object(call, KIND_ADDRESS, name)
-            if entry is None:
-                continue
-            request = translate.delete_object(settings, KIND_ADDRESS, name)
-            verdict, _, _ = self._rest(call, request)
-            if verdict.ok:
-                restore = translate.restore_entry(
-                    settings, translate.ADDRESS_RESOURCE, "POST", entry
-                )
-                call.undo.append(_Undo(name, (restore,)))
-            elif CAUSE_REFERENCE_COUNT not in verdict.cause_codes:
-                raise self._stop(verdict, f"{request.label} {name}")
+            # Read first, undo registered also for a delete of unknown fate
+            # (conformance C2); undone before the pass rule is restored.
+            self._delete_object_with_undo(call, KIND_ADDRESS, name)
 
 
 _Returned = TypeVar("_Returned")
