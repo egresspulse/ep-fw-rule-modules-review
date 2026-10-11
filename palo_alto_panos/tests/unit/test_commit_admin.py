@@ -136,7 +136,7 @@ def test_a_person_signed_in_on_the_web_is_not_proved_to_own_the_key() -> None:
     fw.fail(
         lambda r: r.is_xml("op", PROOF),
         _admins_answer(
-            f"<entry><admin>{ADMIN}</admin><type>API</type></entry>"
+            f"<entry><admin>{ADMIN}</admin><type>XML API</type></entry>"
             "<entry><admin>admin2</admin><from>10.0.0.9</from><type>Web</type>"
             "</entry>"
         ),
@@ -172,7 +172,7 @@ def test_an_api_session_of_the_named_administrator_proves_it() -> None:
     fw.fail(
         lambda r: r.is_xml("op", PROOF),
         _admins_answer(
-            f"<entry><admin>{ADMIN}</admin><type>API</type></entry>"
+            f"<entry><admin>{ADMIN}</admin><type>XML API</type></entry>"
             "<entry><admin>admin2</admin><type>Web</type></entry>"
         ),
     )

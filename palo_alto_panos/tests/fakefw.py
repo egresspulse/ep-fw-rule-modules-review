@@ -709,7 +709,7 @@ class FakeFirewall:
         if cmd == "<show><admins></admins></show>":
             return xml_answer(
                 "<response status='success'><result><admins><entry>"
-                f"<admin>{html.escape(admin)}</admin><type>API</type>"
+                f"<admin>{html.escape(admin)}</admin><type>XML API</type>"
                 "</entry></admins></result></response>"
             )
         if cmd == "<show><config><running></running></config></show>":

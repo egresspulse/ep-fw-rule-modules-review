@@ -31,7 +31,7 @@
       },
       "response": {
         "status": 200,
-        "text": "<response status='success'><result><admins><entry><admin>ep-firewall-svc</admin><type>API</type></entry></admins></result></response>"
+        "text": "<response status='success'><result><admins><entry><admin>ep-firewall-svc</admin><type>XML API</type></entry></admins></result></response>"
       }
     },
     {

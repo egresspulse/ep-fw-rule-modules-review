@@ -406,39 +406,33 @@ REST_LIST_IN_RULEBASE_ORDER = True
 # ---------------------------------------------------------------------------
 # V1.21  Which administrator owns the API key in use.
 # ---------------------------------------------------------------------------
-# NOT VERIFIED. OD-COMMIT-ADMIN: before its first commit in a process the
-# module proves by a read that the API key belongs to `commit_admin`, and
-# fails closed (no commit, VALIDATION naming V1.21) when the read does not
-# prove it. No vendor page names a read that tells who owns a key, and the
-# lab has not answered V1.21. The candidate below is the operational command
-# that lists the administrators with a session on the firewall. The
-# reasoning: a request made with an API key runs as that key's
-# administrator, so the answer should list that administrator; the proof
-# holds when the answer lists `commit_admin`. Known weakness: if the same
-# administrator is also signed in elsewhere, or the command lists every
-# account, the answer proves less than ownership; the acceptance suite
-# records what it answers for both lab keys (tests/acceptance, V1.21 probe).
-# Replace ADMIN_PROOF_CMD and `admin_proof_holds` together once the lab has
-# answered; nothing else in the module depends on their form. A user and
-# password needs no such read: the key the module obtained with them is that
-# user's key. Whether PAN-OS runs a partial commit that names another
-# administrator than the one signed in is the other half of V1.21.
-#
-# Security item S-N2: the command lists every administrator with a session,
-# people in the web interface included, so a name alone proves nothing: a
-# context naming a person who is signed in would pass, and the partial
-# commit would name that person. The proof therefore holds only when the
-# answer lists `commit_admin` and every session it lists for that name is an
-# API session; an entry for that name whose session type is missing or
-# other fails the proof (fail closed, VALIDATION naming V1.21).
-# NOT VERIFIED (assumed): each entry carries a `type` child, and an API
-# session reads "API". The role must keep the web item
+# VERIFIED on the lab firewall (PAN-OS 11.1.15, 2026-10-11) for the read
+# half. OD-COMMIT-ADMIN: before its first commit in a process the module
+# proves by a read that the API key belongs to `commit_admin`, and fails
+# closed (no commit, VALIDATION naming V1.21) when the read does not prove
+# it. The read is the operational command that lists the administrators
+# with a session. MEASURED answer under an API key: one `entry` per
+# session, each with `admin` (the account), `from` (the address), `type`
+# (an API-key session reads "XML API"; a browser session "Web"),
+# `session-start`, `idle-for`, `session-expiry`; the entry of the session
+# that made the request carries an empty `self` child, and no other entry
+# does. The proof therefore holds when the entry marked `self` names
+# `commit_admin` and its type is the API-key session type; that proves
+# ownership directly, whoever else is signed in (security item S-N2). When
+# no entry is marked `self` (an older release might not mark it), the
+# weaker rule applies: the answer lists `commit_admin` and every session
+# it lists for that name is an API-key session. A user and password needs
+# no such read: the key the module obtained with them is that user's key.
+# Whether PAN-OS runs a partial commit that names another administrator
+# than the one signed in is the other half of V1.21 (the acceptance suite
+# settles it). The role must keep the web item
 # commit/commit-for-other-admins disabled (the lab role has it disabled,
 # lab-config.sanitized.xml), so the key cannot commit another person's
 # changes even if the proof were wrong.
 ADMIN_PROOF_CMD = "<show><admins></admins></show>"
 ADMIN_PROOF_SESSION_TYPE_TAG = "type"
-ADMIN_PROOF_API_SESSION = "api"
+ADMIN_PROOF_API_SESSION = "xml api"
+ADMIN_PROOF_SELF_TAG = "self"
 
 
 def admin_proof_query() -> Tuple[Tuple[str, str], ...]:
@@ -447,16 +441,25 @@ def admin_proof_query() -> Tuple[Tuple[str, str], ...]:
 
 
 def admin_proof_holds(root: Any, admin: str) -> bool:
-    """Tell whether an answer of the candidate read proves the key's owner.
+    """Tell whether an answer of the read proves the key's owner.
 
-    `root` is the parsed `response` element. Assumed shape: entries under
-    `result/admins`, each with an `admin` child holding the account name
-    and a `type` child holding the session type. The proof holds when at
-    least one entry names `admin` and every entry that names it is an API
-    session (security item S-N2); a missing type fails it.
+    `root` is the parsed `response` element. Entries sit under
+    `result/admins`, each with an `admin` child holding the account name and
+    a `type` child holding the session type (measured, see above). When an
+    entry is marked `self`, the proof holds exactly when that entry names
+    `admin` and is an API-key session. Without a `self` mark the proof holds
+    when at least one entry names `admin` and every entry that names it is an
+    API-key session (security item S-N2); a missing type fails it.
     """
+    entries = root.findall("./result/admins/entry")
+    own = [entry for entry in entries if entry.find(ADMIN_PROOF_SELF_TAG) is not None]
+    if own:
+        entry = own[0]
+        name = (entry.findtext("admin") or "").strip()
+        kind = (entry.findtext(ADMIN_PROOF_SESSION_TYPE_TAG) or "").strip().lower()
+        return len(own) == 1 and name == admin and kind == ADMIN_PROOF_API_SESSION
     sessions = []
-    for entry in root.findall("./result/admins/entry"):
+    for entry in entries:
         name = entry.findtext("admin")
         if name is not None and name.strip() == admin:
             kind = entry.findtext(ADMIN_PROOF_SESSION_TYPE_TAG)
