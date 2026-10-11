@@ -18,7 +18,8 @@ JOB = (
 @pytest.mark.parametrize(
     "body",
     [
-        b'<!DOCTYPE response [<!ENTITY a "b">]><response status="success">&a;</response>',
+        b'<!DOCTYPE response [<!ENTITY a "b">]>'
+        b'<response status="success">&a;</response>',
         b'<?xml version="1.0"?><!DOCTYPE response SYSTEM "http://192.0.2.1/x.dtd">'
         b'<response status="success"/>',
         b'<!doctype response><response status="success"/>',
@@ -96,7 +97,8 @@ def test_error_text_is_collected_from_msg_and_line() -> None:
 def test_error_that_says_no_changes_is_not_a_no_op_commit() -> None:
     """Only a success answer counts as "nothing to commit"."""
     answer = parse_answer(
-        b'<response status="error"><msg>There are no changes to commit.</msg></response>'
+        b'<response status="error">'
+        b"<msg>There are no changes to commit.</msg></response>"
     )
     assert xmlapi.nothing_to_commit(answer) is False
 

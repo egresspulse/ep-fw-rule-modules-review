@@ -1,0 +1,46 @@
+"""Unit tests for the house rules on the text of the module itself.
+
+PYTHON.md and A.3 of the statement of work bind every Python line of the
+source and of the tests to 88 characters, and the repository rules bind every
+file to ASCII. Both are checked here as well as by the linters, so that a
+plain `pytest` run fails on a breach without any tool configuration.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Iterator
+
+MODULE_ROOT = Path(__file__).resolve().parents[2]
+MAX_LINE = 88
+
+
+def _files(*patterns: str) -> Iterator[Path]:
+    """Yield the files of the module folder that match the patterns."""
+    for pattern in patterns:
+        for path in sorted(MODULE_ROOT.rglob(pattern)):
+            if "__pycache__" in path.parts or ".pytest_cache" in path.parts:
+                continue
+            yield path
+
+
+def test_every_python_line_is_at_most_88_characters() -> None:
+    """A.3 and PYTHON.md: no line of src or tests is longer than 88."""
+    long_lines = []
+    for folder in ("src", "tests"):
+        for path in sorted((MODULE_ROOT / folder).rglob("*.py")):
+            text = path.read_text(encoding="utf-8")
+            for number, line in enumerate(text.splitlines(), start=1):
+                if len(line) > MAX_LINE:
+                    long_lines.append(f"{path.name}:{number} ({len(line)})")
+    assert long_lines == []
+
+
+def test_every_file_of_the_module_is_ascii() -> None:
+    """Repository rule: every file of the module holds ASCII only."""
+    offenders = []
+    for path in _files("*.py", "*.md", "*.json", "*.toml", "*.txt", ".flake8"):
+        data = path.read_bytes()
+        if not data.isascii():
+            offenders.append(str(path.relative_to(MODULE_ROOT)))
+    assert offenders == []

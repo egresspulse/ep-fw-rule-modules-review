@@ -261,7 +261,8 @@ def test_request_encoding() -> None:
         query=(("type", "op"), ("cmd", "<show><jobs><id>4</id></jobs></show>")),
     )
     assert request.target() == (
-        "/api/?type=op&cmd=%3Cshow%3E%3Cjobs%3E%3Cid%3E4%3C%2Fid%3E%3C%2Fjobs%3E%3C%2Fshow%3E"
+        "/api/?type=op&cmd=%3Cshow%3E%3Cjobs%3E%3Cid%3E4%3C%2Fid%3E"
+        "%3C%2Fjobs%3E%3C%2Fshow%3E"
     )
     assert request.encoded_body() == (None, None)
     with_json = HttpRequest("POST", "/x", json_body={"a": [1]})

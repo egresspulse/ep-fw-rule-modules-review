@@ -1,0 +1,12 @@
+[flake8]
+# The flake8 setting of this module, carried with it so that the module folder
+# gives the same result standing alone (statement of work, A.3).
+#
+# Lines are at most 88 characters, as black writes them and as PYTHON.md
+# requires; E501 is enforced, so a long string literal that black does not
+# split is a finding.
+# E203 whitespace before punctuation: black writes it in slices; PEP 8 and
+#   black disagree, and black is the formatter of this module.
+max-line-length = 88
+extend-ignore = E203
+exclude = .git, __pycache__, venv, .venv

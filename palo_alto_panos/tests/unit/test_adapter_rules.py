@@ -47,7 +47,10 @@ from palo_alto_panos.transport import LOGGER_NAME, WireFailure, WireResponse
 
 TIMED_OUT = WireFailure("timeout", "no answer")
 REFUSED = WireFailure("unreachable", "refused", sent=False)
-KEY_ANSWER = "<response status='success'><result><key>FAKE-SESSION-KEY-1</key></result></response>"
+KEY_ANSWER = (
+    "<response status='success'><result>"
+    "<key>FAKE-SESSION-KEY-1</key></result></response>"
+)
 RUNNING_ABSENT = (
     "<response status='error'><msg><line>No such node</line></msg></response>"
 )
@@ -57,7 +60,8 @@ NO_JOBS = "<response status='success'><result></result></response>"
 def commit_ok(job: int) -> WireResponse:
     """Build the documented answer of an accepted commit."""
     return xml_answer(
-        f"<response status='success' code='19'><result><job>{job}</job></result></response>"
+        f"<response status='success' code='19'><result><job>{job}</job>"
+        "</result></response>"
     )
 
 
@@ -415,7 +419,8 @@ def test_finished_job_with_an_unknown_result_is_not_enforced() -> None:
 def test_nothing_to_commit_after_staging_is_a_failure_and_is_undone() -> None:
     """A wrong `commit_admin` commits nothing; the block is not claimed."""
     nothing = xml_answer(
-        "<response status='success' code='19'><msg>There are no changes to commit.</msg></response>"
+        "<response status='success' code='19'>"
+        "<msg>There are no changes to commit.</msg></response>"
     )
     steps = staged_steps() + [nothing, xml_answer(RUNNING_ABSENT)] + [rest_done()] * 4
     wire = ScriptedWire(steps)
@@ -454,10 +459,13 @@ def test_rule_already_staged_while_the_module_commits_is_activating() -> None:
     """A.4.6: a running commit job of the module's account is `activating`."""
     jobs = xml_answer(
         "<response status='success'><result>"
-        "<job><id>3</id><user>someone-else</user><type>Commit</type><status>ACT</status></job>"
-        "<job><id>2</id><user>ep-firewall-svc</user><type>Commit</type><status>FIN</status>"
+        "<job><id>3</id><user>someone-else</user><type>Commit</type>"
+        "<status>ACT</status></job>"
+        "<job><id>2</id><user>ep-firewall-svc</user><type>Commit</type>"
+        "<status>FIN</status>"
         "<result>OK</result></job>"
-        "<job><id>9</id><user>ep-firewall-svc</user><type>Commit</type><status>ACT</status>"
+        "<job><id>9</id><user>ep-firewall-svc</user><type>Commit</type>"
+        "<status>ACT</status>"
         "<result>PEND</result></job></result></response>"
     )
     steps = [xml_answer(RUNNING_ABSENT), rest_entries([rule_entry()]), jobs]
@@ -721,7 +729,8 @@ def test_permission_denied_is_not_answered_with_a_renewal() -> None:
 def test_key_request_refused_is_auth_failed() -> None:
     """Section 1.5: key refused at keygen."""
     refused = xml_answer(
-        "<response status='error' code='403'><result><msg>Invalid Credential</msg></result></response>",
+        "<response status='error' code='403'><result>"
+        "<msg>Invalid Credential</msg></result></response>",
         status=403,
     )
     wire = ScriptedWire([refused, refused])
@@ -798,7 +807,7 @@ def test_api_key_echoed_by_the_firewall_is_redacted_in_the_result() -> None:
     assert result.vendor_response.vendor_code == "3"
 
 
-# --- verify, list, health ----------------------------------------------------------------
+# --- verify, list, health ------------------------------------------------------
 
 
 def test_rule_in_force_but_disabled_is_conflict_not_enforced() -> None:
@@ -911,7 +920,8 @@ def test_health_check_failures_and_unsupported_version() -> None:
     assert (second.succeeded, second.error_class) == (False, "VALIDATION")
     old = xml_answer(
         "<response status='success'><result><system><model>PA-VM</model>"
-        "<serial>000000000000002</serial><sw-version>10.2.9</sw-version></system></result></response>"
+        "<serial>000000000000002</serial><sw-version>10.2.9</sw-version>"
+        "</system></result></response>"
     )
     third = adapter_with(ScriptedWire([listing, old])).health_check(make_context())
     assert third.succeeded is True
@@ -1143,13 +1153,14 @@ def test_close_ignores_a_context_that_is_not_valid() -> None:
     assert wire.sent == []
 
 
-# --- remaining failure paths -----------------------------------------------------------
+# --- remaining failure paths ---------------------------------------------------
 
 
 def test_renewal_that_is_refused_is_auth_failed() -> None:
     """A.4.2: when the key request itself is refused the call is AUTH_FAILED."""
     refused = xml_answer(
-        "<response status='error' code='403'><result><msg>Invalid Credential</msg></result></response>",
+        "<response status='error' code='403'><result>"
+        "<msg>Invalid Credential</msg></result></response>",
         status=403,
     )
     steps = [
@@ -1244,7 +1255,7 @@ def test_exempt_object_still_used_or_already_gone_is_left_alone() -> None:
     assert (result.succeeded, result.state) == (True, "staged")
 
 
-# --- findings of the security review ---------------------------------------------------
+# --- findings of the security review -------------------------------------------
 
 
 def test_held_key_is_not_shared_with_a_context_that_has_another_password() -> None:
@@ -1252,7 +1263,8 @@ def test_held_key_is_not_shared_with_a_context_that_has_another_password() -> No
     steps = [xml_answer(KEY_ANSWER), xml_answer(RUNNING_ABSENT), rest_absent()]
     steps += [
         xml_answer(
-            "<response status='error' code='403'><result><msg>Invalid Credential</msg></result></response>",
+            "<response status='error' code='403'><result>"
+            "<msg>Invalid Credential</msg></result></response>",
             status=403,
         )
     ]
