@@ -306,6 +306,14 @@ def _base_url(mgmt_url: Any) -> str:
     host = parts.hostname or ""
     if not _HOST.fullmatch(host) and not _is_ip(host):
         raise ValidationFailure("mgmt_url has no valid host")
+    if not _is_ip(host):
+        # Change log N4: a name with an empty label or a label over 63
+        # characters passes the pattern above, but the resolver cannot
+        # encode it and raises UnicodeError out of every network method.
+        try:
+            host.encode("idna")
+        except UnicodeError as error:
+            raise ValidationFailure("mgmt_url host cannot be encoded") from error
     literal = f"[{host}]" if ":" in host else host
     return f"https://{literal}" + (f":{port}" if port is not None else "")
 
