@@ -43,7 +43,7 @@ from urllib.parse import parse_qsl, urlsplit
 from xml.etree import ElementTree as ET  # nosec B405 - answers parsed by xmlapi
 
 from palo_alto_panos import Context, PaloAltoPanosAdapter, assumptions
-from palo_alto_panos.redact import redact
+from palo_alto_panos.redact import redact, redact_and_cut
 from palo_alto_panos.transport import (
     HttpRequest,
     Wire,
@@ -63,7 +63,9 @@ LAB_MARKER = "RECEIVED FROM A FIREWALL"
 # The read of the whole running configuration (P13) and the elements of a
 # configuration that hold secrets; neither may reach a recording (S-N3).
 EXPORT_CMD = "<show><config><running></running></config></show>"
-CONFIG_SECRET_TAGS = ("<phash>", "<private-key>", "<bind-password>")
+# Any start tag of those elements, with attributes, spaces or self-closed,
+# in any case (security item R2-S-F9).
+CONFIG_SECRET_TAG = re.compile(r"(?i)<(phash|private-key|bind-password)[\s/>]")
 FAKE_MARKER = "SYNTHETIC (FakeFirewall, no firewall was contacted)"
 
 
@@ -375,9 +377,9 @@ class RecordingWire:
         for secret in self._secrets:
             if secret and secret in text:
                 raise BenchError(f"a secret reached the recording {path.name}")
-        for tag in CONFIG_SECRET_TAGS:
-            if tag in text:
-                raise BenchError(f"{tag} reached the recording {path.name}")
+        found = CONFIG_SECRET_TAG.search(text)
+        if found is not None:
+            raise BenchError(f"<{found.group(1)}> reached the recording {path.name}")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text + "\n", encoding="ascii")
 
@@ -693,7 +695,8 @@ class Client:
         return {
             "command": cmd,
             "status": answer.status,
-            "message": answer.text[:200],
+            # Redacted whole, then cut (R2-S-F9).
+            "message": redact_and_cut(answer.text, self._settings.secrets(), 200),
             "admins_listed": listed,
             "sessions": sessions,
             "proof_holds": {
@@ -857,6 +860,9 @@ class Bench:
             for secret in self.settings.secrets():
                 if secret in text:
                     raise BenchError("a secret reached the notes")
+            found = CONFIG_SECRET_TAG.search(text)
+            if found is not None:
+                raise BenchError(f"<{found.group(1)}> reached the notes")
             self.record_dir.mkdir(parents=True, exist_ok=True)
             (self.record_dir / "notes.json").write_text(text + "\n", "ascii")
 

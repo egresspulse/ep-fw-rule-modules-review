@@ -520,3 +520,34 @@ def test_lab_recordings_are_ignored_by_git_in_the_module_folder() -> None:
         ["git", "check-ignore", "-q", probe], cwd=module, check=False
     )
     assert found.returncode == 0
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["<PHASH id='1'>x</PHASH>", "<private-key/>", "<bind-password >v</bind-password>"],
+)
+def test_recorder_and_notes_refuse_any_shape_of_a_secret_tag(
+    tmp_path: Path, text: str
+) -> None:
+    """R2-S-F9: attributes, case, a space or a self-closed tag."""
+    wire = RecordingWire(FakeFirewall(), [])
+    wire.exchanges.append({"response": {"body": text}})
+    with pytest.raises(BenchError, match="reached the recording"):
+        wire.save(tmp_path / "x.json", FAKE_MARKER, "x")
+    bench, _ = fake_bench(tmp_path)
+    with pytest.raises(BenchError, match="reached the notes"):
+        bench.note("probe", {"answer": text})
+
+
+def test_admin_probe_redacts_before_it_cuts() -> None:
+    """R2-S-F9: a key that straddles the cut leaves no part behind."""
+    bench, fw = fake_bench()
+    text = "x" * 190 + FAKE_API_KEY
+    fw.fail(
+        lambda r: r.is_xml("op", "<show><admins>"),
+        WireResponse(
+            200, {}, f"<response status='error'><msg>{text}</msg></response>".encode()
+        ),
+    )
+    probe = bench.own.admin_probe([ADMIN])
+    assert FAKE_API_KEY[:8] not in probe["message"]
