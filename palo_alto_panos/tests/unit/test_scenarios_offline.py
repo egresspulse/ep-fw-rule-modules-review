@@ -24,7 +24,9 @@ from bench import (
     BenchError,
     BenchSettings,
     RecordingWire,
+    SessionEvidence,
     new_run_id,
+    sanitize_export,
     settings_from_environment,
     strip_one_newline,
     strip_run,
@@ -629,3 +631,63 @@ def test_p7_proves_only_its_own_batch(lab: Bench) -> None:
         assert rule is not None
         rule["disabled"] = "yes"
     scenarios.p7_staged_batch(lab)
+
+
+def test_session_evidence_writes_sanitized_exports_and_finds_no_secret(
+    tmp_path: Path,
+) -> None:
+    """R2-C6: before and after exports, the diff, the run-wide secret search."""
+    bench, fw = fake_bench(tmp_path)
+    plain = fw._export
+
+    def with_secrets(config):  # type: ignore[no-untyped-def]
+        """Answer the export with the secret elements a device holds."""
+        answer = plain(config)
+        body = answer.body.decode().replace("<devices>", SECRET_EXPORT, 1)
+        return WireResponse(answer.status, answer.headers, body.encode())
+
+    fw._export = with_secrets  # type: ignore[method-assign]
+    evidence = SessionEvidence(bench)
+    evidence.start()
+    bench.begin()
+    scenarios.scenario_1_add_block(bench)
+    bench.finish("test_scenario_1_add_block")
+    assert bench.cleanup() == {}
+    assert evidence.finish() == []
+    for name in ("export-before.sanitized.xml", "export-after.sanitized.xml"):
+        text = (tmp_path / name).read_text(encoding="ascii")
+        assert "DUMMY" not in text and "REMOVED" in text
+    assert (tmp_path / "export-outside-run.diff").read_text(encoding="ascii") == ""
+
+
+def test_session_evidence_finds_a_change_outside_the_run_and_a_leak(
+    tmp_path: Path,
+) -> None:
+    """R2-C6: a changed rule outside the run and a key in a file both fail."""
+    bench, fw = fake_bench(tmp_path)
+    evidence = SessionEvidence(bench)
+    evidence.start()
+    rule = fw.running.rule("lab-allow-outbound")
+    assert rule is not None
+    rule["action"] = "deny"
+    (tmp_path / "stray.txt").write_text(FAKE_API_KEY, encoding="ascii")
+    faults = evidence.finish()
+    assert "the running configuration outside the run changed" in faults
+    assert "secret 1 in stray.txt" in faults
+    rule["action"] = "allow"
+
+
+def test_sanitize_export_removes_every_secret_value() -> None:
+    """R2-C6: phash, keys, bind passwords and other secret elements."""
+    text = (
+        "<config><users><entry name='a'><phash>H</phash></entry></users>"
+        "<certificate><entry name='c'><private-key>P</private-key>"
+        "<public-key>Q</public-key></entry></certificate>"
+        "<ldap><bind-password>B</bind-password><api-key><k>v</k></api-key>"
+        "</ldap><rules><entry name='r'><action>allow</action></entry></rules>"
+        "</config>"
+    )
+    clean = sanitize_export(text)
+    for value in (">H<", ">P<", ">Q<", ">B<", "<k>"):
+        assert value not in clean
+    assert "<action>allow</action>" in clean

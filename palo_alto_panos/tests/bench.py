@@ -20,8 +20,10 @@ ever travels in a URL: it is sent in the `X-PAN-KEY` header only.
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
+import logging
 import re
 import secrets
 import time
@@ -43,8 +45,9 @@ from urllib.parse import parse_qsl, urlsplit
 from xml.etree import ElementTree as ET  # nosec B405 - answers parsed by xmlapi
 
 from palo_alto_panos import Context, PaloAltoPanosAdapter, assumptions
-from palo_alto_panos.redact import redact, redact_and_cut
+from palo_alto_panos.redact import _spellings, redact, redact_and_cut
 from palo_alto_panos.transport import (
+    LOGGER_NAME,
     HttpRequest,
     Wire,
     WireFailure,
@@ -1020,3 +1023,132 @@ def strip_run(text: str, prefix: str) -> str:
     if prefix in kept:
         raise BenchError("a name of the run is used outside the run's own entries")
     return kept
+
+
+# Element names whose text is a secret in a configuration export: hashes,
+# keys, passwords and the like (conformance R2-C6). Matched in lower case,
+# anywhere in the tag name.
+SECRET_ELEMENT = re.compile(
+    r"(phash|private-key|public-key|bind-password|password|passwd|secret|"
+    r"passphrase|psk|token|community|key|hash)"
+)
+REMOVED = "REMOVED"
+
+
+def sanitize_export(text: str) -> str:
+    """Return an exported configuration with every secret element's value gone.
+
+    The text (and any child) of an element whose name marks a secret is
+    replaced by "REMOVED". The result is checked again; a value left under
+    such a tag raises BenchError, and nothing is written.
+    """
+    root = ET.fromstring(text)  # nosec B314 - our own serialisation of xmlapi
+    for element in root.iter():
+        if SECRET_ELEMENT.search(element.tag.lower()):
+            for child in list(element):
+                element.remove(child)
+            element.attrib.clear()
+            element.text = REMOVED
+    clean = ET.tostring(root, encoding="unicode")
+    for element in ET.fromstring(clean).iter():  # nosec B314 - just written
+        if SECRET_ELEMENT.search(element.tag.lower()):
+            if len(element) or (element.text or REMOVED) != REMOVED:
+                raise BenchError(f"a value under <{element.tag}> was not removed")
+    return clean
+
+
+def secret_leaks(texts: Mapping[str, str], secrets: Sequence[str]) -> List[str]:
+    """Name each place that holds a secret in any A.8 spelling (no value)."""
+    leaks = []
+    for index, secret in enumerate(secrets):
+        if not secret:
+            continue
+        forms = _spellings(secret)
+        for where, text in texts.items():
+            if any(form in text for form in forms):
+                leaks.append(f"secret {index + 1} in {where}")
+    return leaks
+
+
+class _SessionLines(logging.Handler):
+    """Keep every log line of the module, never shown."""
+
+    def __init__(self) -> None:
+        """Collect from DEBUG on."""
+        super().__init__(logging.DEBUG)
+        self.lines: List[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """Keep one formatted line."""
+        self.lines.append(self.format(record))
+
+
+class SessionEvidence:
+    """Run-level evidence of the acceptance suite (conformance R2-C6).
+
+    `start` exports the running configuration before the first test and
+    attaches a DEBUG handler to the module's logger; `finish`, after the
+    clean-up, exports again, writes both exports sanitized and the diff of
+    the parts outside the run into the record folder, compares those parts,
+    and searches every recorded file and every log line for every secret of
+    the run in every A.8 spelling.
+    """
+
+    def __init__(self, bench: "Bench") -> None:
+        """Bind to one bench; nothing is read yet."""
+        self.bench = bench
+        self.before = ""
+        self.handler = _SessionLines()
+        self._logger = logging.getLogger(LOGGER_NAME)
+        self._level = self._logger.level
+
+    def start(self) -> None:
+        """Export before the first test; start collecting log lines."""
+        self.before = self.bench.own.running_export()
+        self._logger.addHandler(self.handler)
+        self._logger.setLevel(logging.DEBUG)
+
+    def finish(self) -> List[str]:
+        """Export after the clean-up; write, compare, search. Return faults."""
+        self._logger.removeHandler(self.handler)
+        self._logger.setLevel(self._level)
+        bench = self.bench
+        faults: List[str] = []
+        after = bench.own.running_export()
+        prefix = bench.settings.prefix
+        try:
+            outside = [strip_run(self.before, prefix), strip_run(after, prefix)]
+        except BenchError as error:
+            outside = ["", ""]
+            faults.append(str(error))
+        if outside[0] != outside[1]:
+            faults.append("the running configuration outside the run changed")
+        folder = bench.record_dir
+        if folder is not None:
+            folder.mkdir(parents=True, exist_ok=True)
+            files = {
+                "export-before.sanitized.xml": sanitize_export(self.before),
+                "export-after.sanitized.xml": sanitize_export(after),
+                "export-outside-run.diff": "".join(
+                    difflib.unified_diff(
+                        sanitize_export(outside[0] or "<x/>").splitlines(True),
+                        sanitize_export(outside[1] or "<x/>").splitlines(True),
+                        "before",
+                        "after",
+                    )
+                ),
+            }
+            for name, text in files.items():
+                (folder / name).write_text(text, encoding="ascii", errors="replace")
+            texts = {
+                str(path.relative_to(folder)): path.read_text(
+                    encoding="ascii", errors="replace"
+                )
+                for path in sorted(folder.rglob("*"))
+                if path.is_file()
+            }
+        else:
+            texts = {}
+        texts["log lines"] = "\n".join(self.handler.lines)
+        faults += secret_leaks(texts, bench.settings.secrets())
+        return faults

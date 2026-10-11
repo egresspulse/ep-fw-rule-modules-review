@@ -128,6 +128,13 @@ def scenario_1_add_block(bench: Bench) -> None:
             object_name for _, object_name in bench.objects_of(payload)
         )
         assert running_order(bench)[0] == name
+        # R2-C6: the firewall's own policy match puts the test traffic on
+        # the block (no traffic is sent).
+        settings = bench.settings
+        verdict = bench.second.policy_match(
+            settings.sources[0], settings.destination, 443
+        )
+        assert verdict == name, verdict
         verified = bench.adapter.verify_status(ctx, payload)
         expect(
             verified,
