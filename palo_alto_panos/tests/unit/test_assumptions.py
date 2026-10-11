@@ -29,7 +29,6 @@ ASSUMED_LITERALS = [
     assumptions.SYSTEM_INFO_VERSION,
     assumptions.JOBS_ALL_CMD,
     assumptions.SYSTEM_INFO_CMD,
-    assumptions.LIST_OFFSET_PARAM,
     "negate-source",
     "rulebase",
     "FIN",

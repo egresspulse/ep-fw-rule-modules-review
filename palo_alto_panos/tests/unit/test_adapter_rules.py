@@ -42,7 +42,6 @@ from support import (
 from palo_alto_panos import (
     Context,
     ContextError,
-    IncompleteListError,
     PaloAltoPanosAdapter,
 )
 from palo_alto_panos import translate as translate_module
@@ -215,9 +214,8 @@ def test_unacceptable_context_is_validation_for_every_method(
     for result in results:
         assert result.succeeded is False
         assert result.error_class == "VALIDATION"
-    with pytest.raises(IncompleteListError) as caught:
-        adapter.list_managed_rules(ctx)
-    assert caught.value.result.error_class == "VALIDATION"
+    listed = adapter.list_managed_rules(ctx)
+    assert (listed.succeeded, listed.error_class) == (False, "VALIDATION")
     adapter.close(ctx)
     assert wire.sent == []
 
@@ -893,42 +891,13 @@ def test_running_read_that_fails_is_not_taken_for_absent() -> None:
     assert result.state == "failed"
 
 
-def test_list_is_continued_until_the_stated_total_is_reached() -> None:
-    """A.4.8: pages are fetched until the list is complete."""
-    first = json_answer(
-        200,
-        {
-            "@status": "success",
-            "result": {
-                "@count": "2",
-                "@total-count": "3",
-                "entry": [rule_entry(), rule_entry("x")],
-            },
-        },
-    )
-    second = json_answer(
-        200,
-        {
-            "@status": "success",
-            "result": {
-                "@count": "1",
-                "@total-count": "3",
-                "entry": [rule_entry("EP-third")],
-            },
-        },
-    )
-    wire = ScriptedWire([first, second])
-    rules = adapter_with(wire).list_managed_rules(make_context())
-    assert [rule.name for rule in rules] == [RULE, "EP-third"]
-    assert wire.targets()[1][1].endswith("&limit=1&offset=2")
-
-
 @pytest.mark.parametrize(
     "result_field",
     [
         {"@count": "1", "entry": [rule_entry()]},
         {"@count": "2", "@total-count": "2", "entry": [rule_entry()]},
         {"@count": "2", "@total-count": "2", "entry": [rule_entry(), rule_entry()]},
+        {"@count": "1", "@total-count": "2", "entry": [rule_entry()]},
         {"entry": [rule_entry()]},
     ],
 )
@@ -937,39 +906,8 @@ def test_list_that_cannot_be_proved_complete_is_an_error(
 ) -> None:
     """A.4.8: missing or inconsistent counts and repeated names are errors."""
     answer = json_answer(200, {"@status": "success", "result": result_field})
-    with pytest.raises(IncompleteListError):
-        adapter_with(ScriptedWire([answer])).list_managed_rules(make_context())
-
-
-def test_list_whose_total_changes_between_pages_is_an_error() -> None:
-    """A rulebase edited while it is listed cannot be trusted as complete."""
-    first = json_answer(
-        200,
-        {
-            "@status": "success",
-            "result": {"@count": "1", "@total-count": "2", "entry": [rule_entry()]},
-        },
-    )
-    second = json_answer(
-        200,
-        {
-            "@status": "success",
-            "result": {"@count": "1", "@total-count": "5", "entry": [rule_entry("b")]},
-        },
-    )
-    with pytest.raises(IncompleteListError):
-        adapter_with(ScriptedWire([first, second])).list_managed_rules(make_context())
-
-
-def test_list_failure_carries_its_class_in_the_exception() -> None:
-    """A.4.8: the failure is classified like any other."""
-    clock = FakeClock()
-    wire = ScriptedWire([REFUSED] * 3, clock=clock)
-    with pytest.raises(IncompleteListError) as caught:
-        adapter_with(wire, clock).list_managed_rules(make_context())
-    assert caught.value.result.error_class == "UNREACHABLE"
-    assert caught.value.result.retryable is True
-    assert "UNREACHABLE" in str(caught.value)
+    listed = adapter_with(ScriptedWire([answer])).list_managed_rules(make_context())
+    assert (listed.succeeded, listed.rules) == (False, [])
 
 
 def test_health_check_failures_and_unsupported_version() -> None:
@@ -1400,8 +1338,8 @@ HOSTILE: List[WireResponse] = [
 def test_no_vendor_answer_makes_a_method_raise(answer: WireResponse) -> None:
     """A.7: whatever the firewall sends, the caller gets a result.
 
-    Each answer is served to every request of every method. The only
-    exception allowed is the one `list_managed_rules` is defined to raise.
+    Each answer is served to every request of every method, including
+    `list_managed_rules`, which returns a `ListResult` (OD-LIST-FAULT).
     """
     ctx = make_context()
 
@@ -1427,10 +1365,9 @@ def test_no_vendor_answer_makes_a_method_raise(answer: WireResponse) -> None:
         assert isinstance(result.succeeded, bool)
         if not result.succeeded:
             assert result.error_class is not None
-    try:
-        fresh().list_managed_rules(ctx)
-    except IncompleteListError as incomplete:
-        assert incomplete.result.error_class is not None
+    listed = fresh().list_managed_rules(ctx)
+    if not listed.succeeded:
+        assert listed.error_class is not None
 
 
 def test_deeply_nested_rule_id_is_validation_not_an_exception() -> None:

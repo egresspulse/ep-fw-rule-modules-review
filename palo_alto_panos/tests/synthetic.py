@@ -290,21 +290,16 @@ def _list_three(fw: FakeFirewall) -> None:
 
 
 def _partial_list(fw: FakeFirewall) -> None:
-    """A list answer that states more entries than it holds, twice."""
+    """A list answer that states more entries than it holds."""
     entry = written_rule()
-    first = {
+    short = {
         "@count": "2",
         "@total-count": "3",
         "entry": [entry, dict(entry, **{"@name": "x"})],
     }
-    second = {"@count": "0", "@total-count": "3", "entry": []}
-    answers = [
-        json_answer(200, {"@status": "success", "@code": "19", "result": first}),
-        json_answer(200, {"@status": "success", "@code": "19", "result": second}),
-    ]
     fw.fail(
         lambda r: r.is_rest("GET", "Policies/SecurityRules") and "name" not in r.query,
-        lambda r: answers.pop(0),
+        json_answer(200, {"@status": "success", "@code": "19", "result": short}),
     )
 
 
@@ -487,10 +482,10 @@ SCENARIOS: List[Scenario] = [
     ),
     Scenario(
         "list_managed_rules_partial",
-        "list_managed_rules: the answers never add up to the stated total: an "
-        "error, not a short list",
+        "list_managed_rules: the answer does not add up to the stated total: a "
+        "failed result, not a short list",
         ["V1.1", "V1.2"],
-        lambda a: _swallow(lambda: a.list_managed_rules(API)),
+        lambda a: a.list_managed_rules(API),
         _partial_list,
     ),
     Scenario(
@@ -551,14 +546,6 @@ SCENARIOS: List[Scenario] = [
         staged_block,
     ),
 ]
-
-
-def _swallow(call: Callable[[], Any]) -> Any:
-    """Run a call that may raise the list error of the pilot interface."""
-    try:
-        return call()
-    except Exception as error:  # the recording is what matters here
-        return error
 
 
 def record(scenario: Scenario) -> Dict[str, Any]:

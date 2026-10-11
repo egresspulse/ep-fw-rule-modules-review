@@ -32,7 +32,7 @@ from support import (
     provider_payload,
 )
 
-from palo_alto_panos import IncompleteListError, PaloAltoPanosAdapter
+from palo_alto_panos import PaloAltoPanosAdapter
 
 PROVIDER_ID = json.dumps(
     {"deny_rule": "EP-provider-a-deny", "pass_rule": "EP-provider-a-pass"},
@@ -361,8 +361,10 @@ def test_verify_status_staged() -> None:
 def test_list_managed_rules_returns_only_managed_rules() -> None:
     """A.4.8, P6: every rule with the prefix and no other."""
     wire = ReplayWire("list_managed_rules.json")
-    rules = adapter_with(wire).list_managed_rules(make_context())
+    listed = adapter_with(wire).list_managed_rules(make_context())
     wire.assert_finished()
+    assert listed.succeeded is True
+    rules = listed.rules
     assert [rule.name for rule in rules] == [RULE, "EP-10-0-1-11-t1-b2c3d4e5"]
     first = rules[0]
     assert first.rule_id == RULE
@@ -375,11 +377,11 @@ def test_list_managed_rules_returns_only_managed_rules() -> None:
 def test_list_managed_rules_partial_list_is_an_error() -> None:
     """A.4.8: a list that does not add up is an error, never a short answer."""
     wire = ReplayWire("list_managed_rules_partial.json")
-    with pytest.raises(IncompleteListError) as caught:
-        adapter_with(wire).list_managed_rules(make_context())
+    listed = adapter_with(wire).list_managed_rules(make_context())
     wire.assert_finished()
-    assert caught.value.result.error_class == "VENDOR_ERROR"
-    assert caught.value.result.succeeded is False
+    assert listed.error_class == "VENDOR_ERROR"
+    assert listed.succeeded is False
+    assert listed.rules == []
 
 
 def test_apply_provider_block_places_the_pass_rule_ahead_of_the_deny_rule() -> None:

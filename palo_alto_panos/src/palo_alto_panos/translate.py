@@ -692,20 +692,10 @@ def read_rule(settings: Settings, name: str) -> HttpRequest:
     return HttpRequest("GET", path, _location(settings, name), label="read rule")
 
 
-def list_rules(
-    settings: Settings, limit: Optional[int] = None, offset: Optional[int] = None
-) -> HttpRequest:
-    """Build the list of all rules of the virtual system.
-
-    Without `limit` and `offset` this is the documented list call. The two
-    paging parameters are assumptions (see assumptions.py).
-    """
-    query = _location(settings)
-    if limit is not None:
-        query += ((assumptions.LIST_LIMIT_PARAM, str(limit)),)
-    if offset is not None:
-        query += ((assumptions.LIST_OFFSET_PARAM, str(offset)),)
-    return HttpRequest("GET", _path(settings, RULE_RESOURCE), query, label="list rules")
+def list_rules(settings: Settings) -> HttpRequest:
+    """Build the documented list of all rules of the virtual system."""
+    path = _path(settings, RULE_RESOURCE)
+    return HttpRequest("GET", path, _location(settings), label="list rules")
 
 
 def rule_fields(settings: Settings, spec: RuleSpec) -> Dict[str, Any]:

@@ -85,7 +85,7 @@ from .contract import (
     Capabilities,
     Context,
     HealthResult,
-    IncompleteListError,
+    ListResult,
     ManagedRule,
     ObservedRule,
     RuleResult,
@@ -129,9 +129,6 @@ CLEANUP_CAP_SECONDS = 5.0
 
 # The wait between two reads of a commit job. A choice of the module.
 JOB_POLL_SECONDS = 2.0
-
-# A list that is still incomplete after this many pages is given up.
-MAX_LIST_PAGES = 1000
 
 # The excerpt of the last answer is one returned string of OD-SIZE.
 EXCERPT_CHARACTERS = MAX_RETURNED_CHARACTERS
@@ -417,17 +414,14 @@ class PaloAltoPanosAdapter:
 
         return self._run(ctx, "verify_status", None, body, reserve=False)
 
-    def list_managed_rules(self, ctx: Context) -> List[ManagedRule]:
+    def list_managed_rules(self, ctx: Context) -> ListResult:
         """List every rule whose name begins with the managed prefix (A.4.8).
 
         The list is read from the candidate configuration, which is what the
-        REST API serves.
-
-        Raises:
-            IncompleteListError: the complete list could not be read. The
-                interface gives this method no other way to report a failure
-                and a short list is forbidden; the exception carries the
-                classified result, including `retryable`.
+        REST API serves: it holds rules that are staged and not yet in
+        force, and not a rule whose deletion is staged (section 1.2). A
+        fault is a `ListResult` with `succeeded: false` and no rules
+        (OD-LIST-FAULT); nothing is raised.
         """
         rules: List[ManagedRule] = []
 
@@ -439,9 +433,10 @@ class PaloAltoPanosAdapter:
             return self._done(call, STATE_ABSENT)
 
         result = self._run(ctx, "list_managed_rules", None, body, reserve=False)
-        if not result.succeeded:
-            raise IncompleteListError(result)
-        return rules
+        return ListResult(
+            rules=rules if result.succeeded else [],
+            **_outcome(result),
+        )
 
     def apply_provider_block(
         self, ctx: Context, block_payload: Dict[str, Any]
@@ -970,43 +965,34 @@ class PaloAltoPanosAdapter:
         return rules
 
     def _list_rules(self, call: _Call) -> List[RuleView]:
-        """Read every rule of the virtual system, or fail.
+        """Read every rule of the virtual system (candidate), or fail.
 
-        The first request is the documented list call. The answer states how
-        many entries exist in total; while fewer have arrived the module
-        asks for the rest, and anything that does not add up to the stated
-        total is an error, never a short list (A.4.8).
+        One documented list call (section 1.2). The list is complete only
+        when the entries received number exactly the total the answer
+        states (`@total-count`), and `@count` agrees; any other answer is a
+        partial list and an error, never a short answer (A.4.8). Whether
+        PAN-OS pages a long list is verification item V1.14; the module
+        sends no paging parameter it has not seen documented.
         """
-        collected: List[Dict[str, Any]] = []
-        total: Optional[int] = None
-        for _ in range(MAX_LIST_PAGES):
-            if total is None:
-                request = translate.list_rules(call.settings)
-            else:
-                request = translate.list_rules(
-                    call.settings, limit=total - len(collected), offset=len(collected)
-                )
-            verdict, body, _ = self._rest(call, request)
-            if not verdict.ok:
-                raise self._stop(verdict, request.label)
-            page = translate.entries(body)
-            count, stated = translate.list_counts(body)
-            if len(page) > MAX_LIST_ENTRIES or (stated or 0) > MAX_LIST_ENTRIES:
-                # OD-SIZE: a list over the ceiling is refused, never cut.
-                detail = f"the rule list holds more than {MAX_LIST_ENTRIES} entries"
-                raise _Abort(_Failure(VENDOR_ERROR, False, detail))
-            if stated is None or count != len(page) or (total or stated) != stated:
-                raise _incomplete("the list answer does not state consistent counts")
-            total = stated
-            collected.extend(page)
-            if len(collected) >= total:
-                break
-            if not page:
-                raise _incomplete("the firewall returned an empty page of the list")
-        names = [str(entry.get("@name")) for entry in collected]
-        if total is None or len(collected) != total or len(set(names)) != len(names):
-            raise _incomplete("the pages of the list do not add up to its total")
-        return [translate.rule_view(entry) for entry in collected]
+        request = translate.list_rules(call.settings)
+        verdict, body, _ = self._rest(call, request)
+        if not verdict.ok:
+            raise self._stop(verdict, request.label)
+        entries = translate.entries(body)
+        count, stated = translate.list_counts(body)
+        if len(entries) > MAX_LIST_ENTRIES or (stated or 0) > MAX_LIST_ENTRIES:
+            # OD-SIZE: a list over the ceiling is refused, never cut.
+            detail = f"the rule list holds more than {MAX_LIST_ENTRIES} entries"
+            raise _Abort(_Failure(VENDOR_ERROR, False, detail))
+        if stated is None or len(entries) != stated or count not in (None, stated):
+            raise _incomplete(
+                f"the list answer holds {len(entries)} entries and states "
+                f"{stated} in total: a partial list (A.4.8, V1.14)"
+            )
+        names = [str(entry.get("@name")) for entry in entries]
+        if len(set(names)) != len(names):
+            raise _incomplete("the list answer names one rule twice")
+        return [translate.rule_view(entry) for entry in entries]
 
     def _own_commit_job(self, call: _Call) -> Optional[str]:
         """Return the id of a running commit job of the module's account.

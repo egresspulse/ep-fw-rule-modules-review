@@ -693,8 +693,6 @@ def test_move_list_replace_and_delete_requests() -> None:
     assert translate.list_rules(settings()).target() == (
         f"{RULES_PATH}?location=vsys&vsys=vsys1"
     )
-    paged = translate.list_rules(settings(), limit=5, offset=10)
-    assert paged.target().endswith("&limit=5&offset=10")
     plan = translate.plan_block(block_payload(), settings())
     replace = translate.replace_rule(settings(), plan.rule)
     assert replace.method == "PUT"

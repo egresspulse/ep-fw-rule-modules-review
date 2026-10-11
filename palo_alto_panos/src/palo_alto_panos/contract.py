@@ -301,6 +301,27 @@ class ManagedRule:
 
 
 @dataclass(frozen=True)
+class ListResult:
+    """The result of `list_managed_rules` (A.4.11, OD-LIST-FAULT).
+
+    `rules` holds every managed rule when `succeeded` is true and is empty
+    otherwise; a fault is never raised and never a short list.
+    """
+
+    request_id: str
+    succeeded: bool
+    retryable: bool = False
+    error_class: Optional[str] = None
+    error_detail: Optional[str] = None
+    vendor_response: VendorResponse = field(default_factory=VendorResponse)
+    rules: List[ManagedRule] = field(default_factory=list)
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Return the result as a JSON object."""
+        return asdict(self)
+
+
+@dataclass(frozen=True)
 class Capabilities:
     """The static descriptor of A.4.1."""
 
@@ -317,19 +338,6 @@ class Capabilities:
     activation_scoped_to_own_changes: bool
     fqdn_max_resolved_addresses: int
     drop_ends_established_sessions: Optional[bool]
-
-
-class IncompleteListError(Exception):
-    """`list_managed_rules` could not return the complete list.
-
-    A.4.8 forbids a short answer and the method's return type has no room for
-    an error, so the failure travels as this exception. `result` holds the
-    same classified fields a `RuleResult` carries, including `retryable`.
-    """
-
-    def __init__(self, result: RuleResult) -> None:
-        super().__init__(f"{result.error_class}: {result.error_detail}")
-        self.result = result
 
 
 class FirewallAdapter(Protocol):
@@ -365,8 +373,8 @@ class FirewallAdapter(Protocol):
         """Read one rule by name and report its state (A.4.6)."""
         ...
 
-    def list_managed_rules(self, ctx: Context) -> List[ManagedRule]:
-        """List every rule with the managed prefix (A.4.8)."""
+    def list_managed_rules(self, ctx: Context) -> ListResult:
+        """List every rule with the managed prefix (A.4.8, OD-LIST-FAULT)."""
         ...
 
     def apply_provider_block(

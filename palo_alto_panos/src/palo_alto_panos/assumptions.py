@@ -250,12 +250,16 @@ SYSTEM_INFO_VERSION = "sw-version"
 # ---------------------------------------------------------------------------
 # UNNUMBERED  Facts the statement of work lists no verification item for.
 # ---------------------------------------------------------------------------
-# Paging of a REST list. Assumed: "limit" and "offset" page a list call.
-# Source: none; the vendor's method table documents name, location and
-# output-format only. The module uses them to continue a list whose first
-# answer reports more entries than it holds. (V1.14 asks the lab.)
-LIST_LIMIT_PARAM = "limit"
-LIST_OFFSET_PARAM = "offset"
+# ---------------------------------------------------------------------------
+# V1.14  The paging of a REST list, and the largest list one answer returns.
+# ---------------------------------------------------------------------------
+# Assumed: one answer of the documented list call holds the whole list, and
+# its `@total-count` states how many entries exist. The module sends no
+# paging parameter (none is documented); a list whose entries do not number
+# exactly `@total-count` is a partial list and an error (section 1.2). If the
+# lab shows that a long list is paged, the paging is added here and in
+# `adapter._list_rules`. The ceiling of 10,000 entries (OD-SIZE) applies.
+LIST_IS_ONE_ANSWER = True
 
 # The "ip-netmask" key in a create request. Assumed to be accepted on create
 # as it is returned on read. Source: the vendor shows the key in a read
