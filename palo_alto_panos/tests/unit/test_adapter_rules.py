@@ -44,6 +44,7 @@ from palo_alto_panos import (
     IncompleteListError,
     PaloAltoPanosAdapter,
 )
+from palo_alto_panos import translate as translate_module
 from palo_alto_panos.transport import (
     LOGGER_NAME,
     UrllibWire,
@@ -1449,3 +1450,101 @@ def test_objects_that_carry_secrets_do_not_show_them_in_repr() -> None:
     for text in shown:
         assert FAKE_API_KEY not in text
         assert FAKE_PASSWORD not in text
+
+
+LONG_INTEGER = "1" + "0" * 5000
+
+
+def test_answer_with_a_very_long_integer_is_vendor_error_after_the_undo() -> None:
+    """Security item N2: an unreadable answer is VENDOR_ERROR, then undo runs.
+
+    The rule create is answered 200 with a JSON body holding an integer of
+    5001 digits, which Python refuses to convert. The pilot raised a plain
+    ValueError out of the method and skipped the undo. Now the call ends with
+    VENDOR_ERROR after deleting the rule (its fate is unknown) and the three
+    objects it created.
+    """
+    long_body = WireResponse(
+        200, {}, ('{"@status":"success","n":' + LONG_INTEGER + "}").encode("ascii")
+    )
+    steps: List[Step] = [rest_absent()] * 4 + [rest_done()] * 3 + [long_body]
+    steps += [rest_done()] * 4
+    wire = ScriptedWire(steps)
+    result = adapter_with(wire).apply_block_rule(make_context(), block_payload())
+    assert result.succeeded is False
+    assert result.error_class == "VENDOR_ERROR"
+    assert deleted(wire) == [RULE, SVC_OBJECT, DST_OBJECT, SRC_OBJECT]
+    assert result.created_objects == []
+
+
+def test_read_answer_with_a_very_long_integer_is_vendor_error() -> None:
+    """Security item N2: the same answer on a read ends the call cleanly."""
+    long_body = WireResponse(
+        200, {}, ('{"@status":"success","n":' + LONG_INTEGER + "}").encode("ascii")
+    )
+    for call in ("health_check", "remove_block_rule", "activate"):
+        wire = ScriptedWire([long_body], repeat_last=True)
+        adapter = adapter_with(wire)
+        if call == "remove_block_rule":
+            result = adapter.remove_block_rule(make_context(), RULE)
+        else:
+            result = getattr(adapter, call)(make_context())
+        assert result.succeeded is False
+        assert result.error_class == "VENDOR_ERROR"
+
+
+def test_huge_ttl_in_a_payload_built_in_python_is_validation() -> None:
+    """Security finding F3: ttl_seconds of 5001 digits is VALIDATION, unsent."""
+    wire = ScriptedWire([])
+    result = adapter_with(wire).apply_block_rule(
+        make_context(), block_payload(ttl_seconds=10**5000)
+    )
+    assert result.error_class == "VALIDATION"
+    assert wire.sent == []
+
+
+def test_huge_deadline_from_json_is_validation_for_every_method() -> None:
+    """Security finding F3: a deadline too large for a float is VALIDATION."""
+    data = json.loads(
+        '{"vendor": "palo_alto_panos", "mgmt_url": "https://fw.lab.example",'
+        ' "credentials": {"kind": "api_key", "api_key": "K"},'
+        ' "ca_pem": "-----BEGIN CERTIFICATE-----\\nQQ==\\n-----END CERTIFICATE-----",'
+        ' "vendor_options": {"rest_version": "v11.1", "commit_admin": "a"},'
+        ' "deadline_seconds": 1' + "0" * 400 + "}"
+    )
+    ctx = Context.from_mapping(data)
+    wire = ScriptedWire([])
+    adapter = adapter_with(wire)
+    for result in (adapter.health_check(ctx), adapter.activate(ctx)):
+        assert result.error_class == "VALIDATION"
+    adapter.close(ctx)
+    assert wire.sent == []
+
+
+def test_digit_string_rule_id_is_validation() -> None:
+    """Security finding F3: a provider rule id of 5000 digits is VALIDATION."""
+    wire = ScriptedWire([])
+    result = adapter_with(wire).remove_provider_block(make_context(), "1" * 5000)
+    assert result.error_class == "VALIDATION"
+    assert wire.sent == []
+
+
+def test_unexpected_exception_is_vendor_error_without_its_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A.7 backstop: an exception inside a method becomes a result.
+
+    The message of the exception is never copied into the result, because it
+    may quote a secret; only its type name is.
+    """
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError(f"broken with {FAKE_API_KEY}")
+
+    monkeypatch.setattr(translate_module, "plan_block", broken)
+    result = adapter_with(ScriptedWire([])).apply_block_rule(
+        make_context(), block_payload()
+    )
+    assert result.error_class == "VENDOR_ERROR"
+    assert "RuntimeError" in (result.error_detail or "")
+    assert FAKE_API_KEY not in json.dumps(result.to_dict())

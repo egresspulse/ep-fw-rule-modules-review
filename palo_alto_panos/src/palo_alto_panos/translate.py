@@ -43,6 +43,10 @@ KIND_SERVICE = "service"
 OBJECT_DESCRIPTION = "EP managed"
 
 DEFAULT_VSYS = "vsys1"
+
+# The largest `ttl_seconds` the module accepts: far beyond any lifetime the
+# Rules Engine sets (about 31 million years), and small enough to format.
+MAX_TTL_SECONDS = 10**15
 VENDOR_OPTION_KEYS = frozenset(
     {
         "vsys",
@@ -279,7 +283,11 @@ def _deadline(value: Any) -> float:
     """Require a positive, finite number of seconds."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValidationFailure("deadline_seconds must be a number")
-    seconds = float(value)
+    try:
+        seconds = float(value)
+    except OverflowError as error:
+        # Security finding F3: an integer too large for a float.
+        raise ValidationFailure("deadline_seconds is out of range") from error
     if not math.isfinite(seconds) or seconds <= 0:
         raise ValidationFailure("deadline_seconds must be positive and finite")
     return seconds
@@ -479,6 +487,10 @@ def _description(payload: Mapping[str, Any]) -> str:
     if ttl is not None:
         if isinstance(ttl, bool) or not isinstance(ttl, int) or ttl < 0:
             raise ValidationFailure("ttl_seconds must be null or a whole number")
+        if ttl > MAX_TTL_SECONDS:
+            # Security finding F3: refused before it is formatted, because
+            # Python refuses to format an integer of more than 4300 digits.
+            raise ValidationFailure("ttl_seconds is out of range")
         comment = f"{comment} ttl={ttl}s".strip()
     if len(comment) > assumptions.RULE_DESCRIPTION_MAX_LENGTH:
         limit = assumptions.RULE_DESCRIPTION_MAX_LENGTH
@@ -612,11 +624,11 @@ def parse_provider_rule_id(rule_id: Any, prefix: str) -> Tuple[str, str]:
         ValidationFailure: the id is not one `provider_rule_id` built, or a
             name in it does not carry the managed prefix.
     """
-    if not isinstance(rule_id, str):
-        raise ValidationFailure("rule_id must be a string")
+    if not isinstance(rule_id, str) or len(rule_id) > 256:
+        raise ValidationFailure("rule_id must be a string of at most 256 characters")
     try:
         handle = json.loads(rule_id)
-    except (json.JSONDecodeError, RecursionError) as error:
+    except (ValueError, RecursionError) as error:
         raise ValidationFailure("rule_id is not a provider block id") from error
     if not isinstance(handle, dict) or set(handle) != {"deny_rule", "pass_rule"}:
         raise ValidationFailure("rule_id is not a provider block id")

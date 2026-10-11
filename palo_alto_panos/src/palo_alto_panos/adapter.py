@@ -107,9 +107,11 @@ MAX_LIST_PAGES = 1000
 
 EXCERPT_CHARACTERS = 300
 
-# What reading a body as JSON can raise. Named once, in the parenthesised form
-# every tool of the build can parse.
-_NOT_JSON = (UnicodeDecodeError, json.JSONDecodeError, RecursionError)
+# What reading a body as JSON can raise. ValueError covers a decode error and
+# also an integer of more digits than Python converts (security item N2),
+# which is a plain ValueError and not a JSONDecodeError. Named once, in the
+# parenthesised form every tool of the build can parse.
+_NOT_JSON = (ValueError, RecursionError)
 KEY_HEADER = "X-PAN-KEY"
 
 WireFactory = Callable[[str], Wire]
@@ -498,6 +500,17 @@ class PaloAltoPanosAdapter:
             result = self._failed(call, _Failure(VALIDATION, False, refused.detail))
         except _Abort as stop:
             result = self._failed(call, stop.failure)
+        except AssertionError:
+            # The module holds no assert statement; this lets a test double
+            # that refuses an unexpected request fail its test loudly.
+            raise
+        except Exception as error:
+            # A.7: no vendor answer may make a method raise. Whatever escaped
+            # the steps above is an answer the module could not read: it is
+            # VENDOR_ERROR, returned after the undo steps. Only the type name
+            # is kept; the message of an exception may quote a secret.
+            detail = f"the module could not read an answer ({type(error).__name__})"
+            result = self._failed(call, _Failure(VENDOR_ERROR, False, detail))
         self._log_call(call, result)
         return result
 
@@ -926,11 +939,15 @@ class PaloAltoPanosAdapter:
         answered with "already exists" after an earlier copy was sent is
         the module's own first copy when the entry now reads back equal.
         """
-        verdict, _, reply = self._rest(call, request)
+        verdict, body, reply = self._rest(call, request)
         if verdict.ok:
             call.undo.append(undo)
             return
-        unknown = reply.fate_unknown()
+        # A 2xx answer the module cannot read may still mean the write was
+        # applied; it is treated like a write whose fate is unknown.
+        status = reply.status
+        unreadable = body is None and status is not None and 200 <= status < 300
+        unknown = reply.fate_unknown() or unreadable
         if unknown:
             call.undo.append(undo)
         elif verdict.error_class == CONFLICT and reread():
