@@ -267,15 +267,34 @@ LIST_IS_ONE_ANSWER = True
 # answer only.
 ADDRESS_IP_NETMASK_KEY = "ip-netmask"
 
-# A disabled rule. Assumed: a rule that is switched off carries
-# "disabled": "yes". Source: none.
+# ---------------------------------------------------------------------------
+# V1.15  The keys of a disabled rule, a negated source and destination, and a
+#        schedule.
+# ---------------------------------------------------------------------------
+# Assumed, in the REST body and in the XML of the running configuration
+# alike: a rule that is switched off carries "disabled": "yes"; a rule that
+# matches everything except its listed sources (destinations) carries
+# "negate-source" ("negate-destination"): "yes"; a rule limited in time
+# names a schedule object under "schedule". Absent, or "no", means not
+# disabled, not negated, no schedule. Source: none of the vendor's examples
+# shows these keys; the names follow the vendor's configuration schema as
+# the web interface labels it.
 RULE_DISABLED_KEY = "disabled"
 RULE_DISABLED_ON = "yes"
-
-# A negated match. Assumed: a rule that matches everything except its listed
-# sources or destinations carries one of these keys with "yes". Source: none.
-RULE_NEGATE_KEYS = ("negate-source", "negate-destination")
+RULE_NEGATE_SOURCE_KEY = "negate-source"
+RULE_NEGATE_DESTINATION_KEY = "negate-destination"
 RULE_NEGATE_ON = "yes"
+RULE_SCHEDULE_KEY = "schedule"
+# Assumed: these member lists, when a rule does not carry them, mean "any".
+# Source: the lab's rule `lab-allow-outbound` in the exported configuration
+# has no `source-user`, `category`, `source-hip` or `destination-hip`, and the
+# web interface shows "any" for each (device-facts, lab-config.sanitized.xml).
+RULE_FIELDS_ANY_WHEN_ABSENT = (
+    "source-user",
+    "category",
+    "source-hip",
+    "destination-hip",
+)
 
 # A move that changes nothing. Assumed: moving a rule to the place it already
 # occupies may be refused with this module-level code. Source: the vendor's

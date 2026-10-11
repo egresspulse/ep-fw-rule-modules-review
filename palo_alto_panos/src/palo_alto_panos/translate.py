@@ -180,17 +180,72 @@ class ProviderPlan:
     activate: bool
 
 
+# The member lists "Match on PAN-OS" compares (section 1.2, A.2.14), in the
+# order of that list. Their keys are the same in a REST body and in the XML
+# of the running configuration.
+MATCH_LISTS = (
+    "from",
+    "to",
+    "source",
+    "destination",
+    "source-user",
+    "application",
+    "service",
+    "category",
+    "source-hip",
+    "destination-hip",
+)
+# The order in which a CONFLICT names the fields that differ (section 1.2).
+MATCH_ORDER = (
+    "from",
+    "to",
+    "source",
+    "destination",
+    assumptions.RULE_NEGATE_SOURCE_KEY,
+    assumptions.RULE_NEGATE_DESTINATION_KEY,
+    "source-user",
+    "application",
+    "service",
+    "category",
+    "source-hip",
+    "destination-hip",
+    assumptions.RULE_SCHEDULE_KEY,
+    assumptions.RULE_ACTION_KEY,
+    assumptions.RULE_DISABLED_KEY,
+)
+
+
 @dataclass(frozen=True)
 class RuleView:
-    """A rule as the firewall returned it, reduced to what is compared."""
+    """A rule as the firewall returned it, reduced to its match fields.
+
+    `lists` holds every member list of `MATCH_LISTS`; a list the rule does
+    not carry is empty, or ("any",) for the fields that mean "any" when
+    absent (V1.15). The comparison of section 1.2 reads only these fields.
+    """
 
     name: str
-    sources: Tuple[str, ...]
-    destinations: Tuple[str, ...]
-    services: Tuple[str, ...]
+    lists: Dict[str, Tuple[str, ...]]
     action: str
     enabled: bool
-    negated: bool = False
+    negate_source: bool = False
+    negate_destination: bool = False
+    schedule: Optional[str] = None
+
+    @property
+    def sources(self) -> Tuple[str, ...]:
+        """Return the source members."""
+        return self.lists.get("source", ())
+
+    @property
+    def destinations(self) -> Tuple[str, ...]:
+        """Return the destination members."""
+        return self.lists.get("destination", ())
+
+    @property
+    def services(self) -> Tuple[str, ...]:
+        """Return the service members."""
+        return self.lists.get("service", ())
 
 
 # ---------------------------------------------------------------------------
@@ -804,40 +859,83 @@ def members(value: Any) -> Tuple[str, ...]:
     return ()
 
 
-def rule_view(entry: Mapping[str, Any]) -> RuleView:
-    """Reduce a rule entry of a REST answer to what the module compares."""
-    negated = any(
-        entry.get(key) == assumptions.RULE_NEGATE_ON
-        for key in assumptions.RULE_NEGATE_KEYS
-    )
-    disabled = entry.get(assumptions.RULE_DISABLED_KEY) == assumptions.RULE_DISABLED_ON
-    return RuleView(
-        name=str(entry.get("@name", "")),
-        sources=members(entry.get("source")),
-        destinations=members(entry.get("destination")),
-        services=members(entry.get("service")),
-        action=str(entry.get(assumptions.RULE_ACTION_KEY, "")),
-        enabled=not disabled,
-        negated=negated,
-    )
+def view_of(
+    name: str,
+    lists: Mapping[str, Tuple[str, ...]],
+    scalars: Mapping[str, Optional[str]],
+) -> RuleView:
+    """Build a rule view from its member lists and its scalar fields.
 
-
-def rule_matches(spec: RuleSpec, view: RuleView) -> bool:
-    """Tell whether a rule on the firewall is the rule the payload asks for.
-
-    A.2.5 names source, destination and action. The module compares the
-    service as well, and treats a disabled or a negated rule as different:
-    each of them would make "already present" claim a block that the rule
-    on the firewall does not perform.
+    `scalars` holds the action, the disabled flag, the two negations and
+    the schedule as the firewall wrote them (V1.15 for the key names).
     """
-    return (
-        set(view.sources) == set(spec.sources)
-        and set(view.destinations) == set(spec.destinations)
-        and set(view.services) == set(spec.services)
-        and view.action == spec.action
-        and view.enabled
-        and not view.negated
+    full: Dict[str, Tuple[str, ...]] = {}
+    for key in MATCH_LISTS:
+        found = tuple(lists.get(key, ()))
+        if not found and key in assumptions.RULE_FIELDS_ANY_WHEN_ABSENT:
+            found = (ANY,)
+        full[key] = found
+    on = assumptions.RULE_NEGATE_ON
+    schedule = scalars.get(assumptions.RULE_SCHEDULE_KEY)
+    return RuleView(
+        name=name,
+        lists=full,
+        action=scalars.get(assumptions.RULE_ACTION_KEY) or "",
+        enabled=scalars.get(assumptions.RULE_DISABLED_KEY)
+        != assumptions.RULE_DISABLED_ON,
+        negate_source=scalars.get(assumptions.RULE_NEGATE_SOURCE_KEY) == on,
+        negate_destination=scalars.get(assumptions.RULE_NEGATE_DESTINATION_KEY) == on,
+        schedule=schedule or None,
     )
+
+
+SCALAR_KEYS = (
+    assumptions.RULE_ACTION_KEY,
+    assumptions.RULE_DISABLED_KEY,
+    assumptions.RULE_NEGATE_SOURCE_KEY,
+    assumptions.RULE_NEGATE_DESTINATION_KEY,
+    assumptions.RULE_SCHEDULE_KEY,
+)
+
+
+def rule_view(entry: Mapping[str, Any]) -> RuleView:
+    """Reduce a rule entry of a REST answer to its match fields."""
+    lists = {key: members(entry.get(key)) for key in MATCH_LISTS}
+    scalars: Dict[str, Optional[str]] = {}
+    for key in SCALAR_KEYS:
+        value = entry.get(key)
+        scalars[key] = value if isinstance(value, str) else None
+    return view_of(str(entry.get("@name", "")), lists, scalars)
+
+
+def expected_view(settings: Settings, spec: RuleSpec) -> RuleView:
+    """Return the match fields of the rule the module writes for a plan."""
+    fields = rule_fields(settings, spec)
+    return rule_view(dict(fields, **{"@name": spec.name}))
+
+
+def rule_differences(expected: RuleView, found: RuleView) -> List[str]:
+    """Return the match fields in which a rule on the firewall differs.
+
+    Section 1.2 "Match on PAN-OS" and A.2.14: every member list compared as
+    a set, the negation of source and destination, the schedule, the action
+    and the disabled state. An empty list means the rule matches the plan.
+    """
+    differing = set()
+    for key in MATCH_LISTS:
+        if set(expected.lists.get(key, ())) != set(found.lists.get(key, ())):
+            differing.add(key)
+    if expected.negate_source != found.negate_source:
+        differing.add(assumptions.RULE_NEGATE_SOURCE_KEY)
+    if expected.negate_destination != found.negate_destination:
+        differing.add(assumptions.RULE_NEGATE_DESTINATION_KEY)
+    if expected.schedule != found.schedule:
+        differing.add(assumptions.RULE_SCHEDULE_KEY)
+    if expected.action != found.action:
+        differing.add(assumptions.RULE_ACTION_KEY)
+    if expected.enabled != found.enabled:
+        differing.add(assumptions.RULE_DISABLED_KEY)
+    return [key for key in MATCH_ORDER if key in differing]
 
 
 def _same_address(wanted: str, found: Any) -> bool:

@@ -28,7 +28,7 @@ from typing import Dict, List, Optional
 from . import assumptions
 from .limits import MAX_ANSWER_BYTES
 from .transport import HttpRequest, Pairs
-from .translate import RuleView
+from .translate import MATCH_LISTS, SCALAR_KEYS, RuleView, view_of
 
 API_PATH = "/api/"
 
@@ -303,21 +303,14 @@ def _members(entry: ET.Element, tag: str) -> List[str]:
 
 
 def entry_view(entry: ET.Element) -> RuleView:
-    """Reduce one rule `entry` of the running configuration to a view."""
-    negated = any(
-        _child_text(entry, key) == assumptions.RULE_NEGATE_ON
-        for key in assumptions.RULE_NEGATE_KEYS
-    )
-    disabled = _child_text(entry, assumptions.RULE_DISABLED_KEY)
-    return RuleView(
-        name=entry.get("name") or "",
-        sources=tuple(_members(entry, "source")),
-        destinations=tuple(_members(entry, "destination")),
-        services=tuple(_members(entry, "service")),
-        action=_child_text(entry, assumptions.RULE_ACTION_KEY) or "",
-        enabled=disabled != assumptions.RULE_DISABLED_ON,
-        negated=negated,
-    )
+    """Reduce one rule `entry` of the running configuration to its match fields.
+
+    The XML element names are the keys of the REST rule body (assumed,
+    V1.4); the scalar fields are the text of their elements (V1.15).
+    """
+    lists = {key: tuple(_members(entry, key)) for key in MATCH_LISTS}
+    scalars = {key: _child_text(entry, key) for key in SCALAR_KEYS}
+    return view_of(entry.get("name") or "", lists, scalars)
 
 
 def parse_running_rule(answer: XmlAnswer, rule_name: str) -> Optional[RuleView]:

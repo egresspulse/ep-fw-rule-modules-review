@@ -27,7 +27,6 @@ from palo_alto_panos.translate import (
     KIND_ADDRESS,
     KIND_SERVICE,
     RuleSpec,
-    RuleView,
     Settings,
     ValidationFailure,
 )
@@ -747,51 +746,72 @@ def test_members_accepts_a_list_or_a_lone_string() -> None:
 
 def rule_entry(**changes: Any) -> Dict[str, Any]:
     """Build a rule entry as the firewall would return the test rule."""
-    entry: Dict[str, Any] = {
-        "@name": RULE,
-        "source": {"member": [SRC_OBJECT]},
-        "destination": {"member": [DST_OBJECT]},
-        "service": {"member": [SVC_OBJECT]},
-        "action": "drop",
-    }
+    plan = translate.plan_block(block_payload(), settings())
+    entry: Dict[str, Any] = {"@name": RULE}
+    entry.update(translate.rule_fields(settings(), plan.rule))
     entry.update(changes)
     return entry
 
 
 @pytest.mark.parametrize(
-    "changes",
+    "changes, field",
     [
-        {"source": {"member": ["EP-src-other"]}},
-        {"source": {"member": [SRC_OBJECT, "EP-src-other"]}},
-        {"source": {"member": ["any"]}},
-        {"destination": {"member": ["EP-dst-other"]}},
-        {"service": {"member": ["any"]}},
-        {"action": "allow"},
-        {"action": "deny"},
-        {"action": "reset-both"},
-        {"disabled": "yes"},
-        {"negate-source": "yes"},
-        {"negate-destination": "yes"},
+        ({"from": {"member": ["trust"]}}, "from"),
+        ({"to": {"member": ["untrust"]}}, "to"),
+        ({"source": {"member": ["EP-src-other"]}}, "source"),
+        ({"source": {"member": [SRC_OBJECT, "EP-src-other"]}}, "source"),
+        ({"source": {"member": ["any"]}}, "source"),
+        ({"destination": {"member": ["EP-dst-other"]}}, "destination"),
+        ({"negate-source": "yes"}, "negate-source"),
+        ({"negate-destination": "yes"}, "negate-destination"),
+        ({"source-user": {"member": ["corp\\alice"]}}, "source-user"),
+        ({"application": {"member": ["ssl"]}}, "application"),
+        ({"service": {"member": ["any"]}}, "service"),
+        ({"category": {"member": ["social-networking"]}}, "category"),
+        ({"source-hip": {"member": ["managed"]}}, "source-hip"),
+        ({"destination-hip": {"member": ["managed"]}}, "destination-hip"),
+        ({"schedule": "office-hours"}, "schedule"),
+        ({"action": "allow"}, "action"),
+        ({"action": "deny"}, "action"),
+        ({"action": "reset-both"}, "action"),
+        ({"disabled": "yes"}, "disabled"),
     ],
 )
-def test_rule_with_other_content_does_not_match(changes: Dict[str, Any]) -> None:
-    """A.2.5: other source, destination or action is a different rule.
+def test_every_match_field_that_differs_is_named(
+    changes: Dict[str, Any], field: str
+) -> None:
+    """Section 1.2 "Match on PAN-OS", decision D3, M2: each field compared.
 
-    The service, a disabled rule and a negated match count as different
-    too; each would otherwise let "already present" claim a block that the
-    rule on the firewall does not perform.
+    A rule narrowed to one zone, one application or one user, or limited in
+    time, or switched off, is not the rule the payload asks for, and the
+    field that differs is named.
     """
     plan = translate.plan_block(block_payload(), settings())
+    expected = translate.expected_view(settings(), plan.rule)
     view = translate.rule_view(rule_entry(**changes))
-    assert translate.rule_matches(plan.rule, view) is False
+    assert translate.rule_differences(expected, view) == [field]
 
 
 def test_rule_with_the_same_content_matches() -> None:
-    """A.2.5: same source, destination, service and action."""
+    """Section 1.2: the same match fields; description and logging aside."""
     plan = translate.plan_block(block_payload(), settings())
+    expected = translate.expected_view(settings(), plan.rule)
     view = translate.rule_view(rule_entry(disabled="no", description="other text"))
-    assert translate.rule_matches(plan.rule, view) is True
+    assert translate.rule_differences(expected, view) == []
     assert view.enabled is True
+
+
+def test_fields_that_mean_any_when_absent() -> None:
+    """V1.15 (assumed): a rule without source-user, category or HIP is "any"."""
+    plan = translate.plan_block(block_payload(), settings())
+    expected = translate.expected_view(settings(), plan.rule)
+    entry = rule_entry()
+    for key in ("source-user", "category", "source-hip", "destination-hip"):
+        del entry[key]
+    assert translate.rule_differences(expected, translate.rule_view(entry)) == []
+    del entry["application"]
+    differences = translate.rule_differences(expected, translate.rule_view(entry))
+    assert differences == ["application"]
 
 
 def test_object_matches_by_meaning() -> None:
@@ -849,16 +869,23 @@ def test_placement_holds() -> None:
 
 def test_unreferenced_keeps_shared_and_foreign_names() -> None:
     """A.2.4, A.2.8: only managed names that no other rule uses are returned."""
-    other = RuleView(
-        "EP-other", ("EP-src-shared",), ("EP-dst-x",), ("EP-svc-shared",), "drop", True
+    other = translate.rule_view(
+        {
+            "@name": "EP-other",
+            "source": {"member": ["EP-src-shared"]},
+            "destination": {"member": ["EP-dst-x"]},
+            "service": {"member": ["EP-svc-shared"]},
+            "action": "drop",
+        }
     )
-    customer = RuleView(
-        "customer",
-        ("any",),
-        ("EP-dst-used-by-customer",),
-        ("service-https",),
-        "allow",
-        True,
+    customer = translate.rule_view(
+        {
+            "@name": "customer",
+            "source": {"member": ["any"]},
+            "destination": {"member": ["EP-dst-used-by-customer"]},
+            "service": {"member": ["service-https"]},
+            "action": "allow",
+        }
     )
     names = [
         "EP-src-only-mine",

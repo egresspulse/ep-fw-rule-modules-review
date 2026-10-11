@@ -276,7 +276,8 @@ def test_running_rule_parsing() -> None:
         ("EP-d",),
         ("EP-v",),
     )
-    assert (view.action, view.enabled, view.negated) == ("drop", False, True)
+    assert (view.action, view.enabled) == ("drop", False)
+    assert (view.negate_source, view.negate_destination) == (True, False)
     assert xmlapi.parse_running_rule(answer, "EP-other") is None
 
 

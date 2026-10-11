@@ -11,7 +11,7 @@ import logging
 from typing import Any, Dict, List
 
 import pytest
-from fakefw import FakeFirewall
+from fakefw import FakeFirewall, to_xml
 from support import (
     DST_OBJECT,
     FAKE_API_KEY,
@@ -39,6 +39,8 @@ from support import (
     fake_resolver,
     xml_answer,
 )
+
+from synthetic import written_rule
 
 from palo_alto_panos import (
     Context,
@@ -91,14 +93,13 @@ def job_xml(job: int, status: str, result: str, details: str = "") -> WireRespon
 
 
 def rule_entry(name: str = RULE, **changes: Any) -> Dict[str, Any]:
-    """Build a rule entry equal to the rule of `block_payload`."""
-    entry: Dict[str, Any] = {
-        "@name": name,
-        "source": {"member": [SRC_OBJECT]},
-        "destination": {"member": [DST_OBJECT]},
-        "service": {"member": [SVC_OBJECT]},
-        "action": "drop",
-    }
+    """Build a rule entry equal to the rule the module writes for the test.
+
+    Every match field of section 1.2 is the one of `block_payload`; the
+    keyword arguments replace fields.
+    """
+    entry = written_rule()
+    entry["@name"] = name
     entry.update(changes)
     return entry
 
@@ -107,13 +108,10 @@ def running_xml(
     name: str = RULE, source: str = SRC_OBJECT, extra: str = ""
 ) -> WireResponse:
     """Build a running-configuration answer holding the test rule."""
-    return xml_answer(
-        f"<response status='success'><result><entry name='{name}'>"
-        f"<source><member>{source}</member></source>"
-        f"<destination><member>{DST_OBJECT}</member></destination>"
-        f"<service><member>{SVC_OBJECT}</member></service><action>drop</action>"
-        f"{extra}</entry></result></response>"
-    )
+    entry = rule_entry(name, source={"member": [source]})
+    text = to_xml(entry)
+    text = text[: -len("</entry>")] + extra + "</entry>"
+    return xml_answer(f"<response status='success'><result>{text}</result></response>")
 
 
 OBJECT_ENTRIES = [
@@ -455,7 +453,11 @@ def test_nothing_to_commit_after_staging_is_a_failure_and_is_undone() -> None:
 
 
 def test_read_back_that_differs_after_a_commit_is_not_enforced() -> None:
-    """A.2.6: `enforced` needs the rule read back as it was written."""
+    """A.2.6, A.2.14: `enforced` needs the rule read back as it was written.
+
+    A rule in force that differs from the payload is CONFLICT with the field
+    named and `observed` filled; nothing is undone after the commit.
+    """
     steps = staged_steps() + [
         commit_ok(4),
         job_xml(4, "FIN", "OK"),
@@ -464,7 +466,11 @@ def test_read_back_that_differs_after_a_commit_is_not_enforced() -> None:
     wire = ScriptedWire(steps)
     result = adapter_with(wire).apply_block_rule(make_context(), block_payload())
     assert (result.succeeded, result.state) == (False, "failed")
-    assert result.error_class == "VENDOR_ERROR"
+    assert result.error_class == "CONFLICT"
+    assert "differs in: source" in (result.error_detail or "")
+    assert result.observed is not None
+    assert result.observed.source == ["EP-src-someone-else"]
+    assert result.activation_id == "4"
     assert deleted(wire) == []
 
 
@@ -1075,11 +1081,8 @@ def test_provider_block_already_as_asked_writes_nothing() -> None:
     steps = provider_reads(rest_entries([pass_entry(EX1)]))
     running_deny = running_xml(DENY, "any")
     running_pass = xml_answer(
-        f"<response status='success'><result><entry name='{PASS}'>"
-        f"<source><member>{EX1}</member></source>"
-        f"<destination><member>{DST_OBJECT}</member></destination>"
-        f"<service><member>{SVC_OBJECT}</member></service><action>allow</action>"
-        "</entry></result></response>"
+        "<response status='success'><result>"
+        f"{to_xml(pass_entry(EX1))}</result></response>"
     )
     wire = ScriptedWire(steps + [running_deny, running_pass])
     result = adapter_with(wire).apply_provider_block(

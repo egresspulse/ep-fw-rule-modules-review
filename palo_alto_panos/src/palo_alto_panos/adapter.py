@@ -346,8 +346,7 @@ class PaloAltoPanosAdapter:
             if existing is not None:
                 view = translate.rule_view(existing)
                 call.observed = self._observed(call, view)
-                if not translate.rule_matches(plan.rule, view):
-                    raise _conflict(f"rule {plan.rule.name} exists with other content")
+                self._require_match(call, plan.rule, view, "present")
                 return self._present(call, [plan.rule], [], plan.rule.name)
             self._require_anchor(call)
             for spec in missing:
@@ -416,9 +415,20 @@ class PaloAltoPanosAdapter:
     def _require_match(
         self, call: _Call, spec: RuleSpec, view: RuleView, where: str
     ) -> None:
-        """End the call with CONFLICT when a rule differs from the plan."""
-        if not translate.rule_matches(spec, view):
-            raise _conflict(f"rule {spec.name} is {where} with other content")
+        """End the call with CONFLICT when a rule differs from the plan.
+
+        Every field of section 1.2 "Match on PAN-OS" is compared (A.2.14,
+        decision D3); the fields that differ are named in the detail.
+        """
+        differing = self._differences(call, spec, view)
+        if differing:
+            names = ", ".join(differing)
+            raise _conflict(f"rule {spec.name} is {where} and differs in: {names}")
+
+    def _differences(self, call: _Call, spec: RuleSpec, view: RuleView) -> List[str]:
+        """Return the match fields in which a rule differs from the plan."""
+        expected = translate.expected_view(call.settings, spec)
+        return translate.rule_differences(expected, view)
 
     def list_managed_rules(self, ctx: Context) -> ListResult:
         """List every rule whose name begins with the managed prefix (A.4.8).
@@ -1110,7 +1120,7 @@ class PaloAltoPanosAdapter:
             entry = self._read_rule(call, spec.name)
             if entry is None:
                 return False
-            return translate.rule_matches(spec, translate.rule_view(entry))
+            return not self._differences(call, spec, translate.rule_view(entry))
 
         undo = _Undo(spec.name, (translate.delete_rule(settings, spec.name),))
         self._create(
@@ -1213,12 +1223,34 @@ class PaloAltoPanosAdapter:
     def _in_force(
         self, call: _Call, present: Sequence[RuleSpec], absent: Sequence[str]
     ) -> bool:
-        """Read the running configuration and compare it with the plan."""
+        """Tell whether the running configuration holds the plan as asked."""
         for spec in present:
             running = self._read_running(call, spec.name)
-            if running is None or not translate.rule_matches(spec, running):
+            if running is None or self._differences(call, spec, running):
                 return False
         return all(self._read_running(call, name) is None for name in absent)
+
+    def _read_back(
+        self, call: _Call, present: Sequence[RuleSpec], absent: Sequence[str]
+    ) -> None:
+        """Read the result of an activation back and compare it (A.2.6).
+
+        A rule that is in force and differs from the plan is CONFLICT with
+        `observed` filled; a rule that is not in force, or a rule that
+        should be gone and is not, is VENDOR_ERROR.
+        """
+        for index, spec in enumerate(present):
+            running = self._read_running(call, spec.name)
+            if running is None:
+                detail = f"rule {spec.name} is not in force after the activation"
+                raise _Abort(_Failure(VENDOR_ERROR, False, detail))
+            if index == 0:
+                call.observed = self._observed(call, running)
+            self._require_match(call, spec, running, "in force")
+        for name in absent:
+            if self._read_running(call, name) is not None:
+                detail = f"rule {name} is still in force after the activation"
+                raise _Abort(_Failure(VENDOR_ERROR, False, detail))
 
     def _present(
         self,
@@ -1253,10 +1285,22 @@ class PaloAltoPanosAdapter:
         job = self._commit(call)
         if job is not None:
             self._await_job(call, job)
-        if not self._in_force(call, present, absent):
-            detail = "the running configuration does not show the committed change"
-            raise _Abort(_Failure(VENDOR_ERROR, False, detail, activation_id=job))
+        self._read_back_after(call, job, present, absent)
         return self._done(call, STATE_ENFORCED, rule_id=rule_id, activation_id=job)
+
+    def _read_back_after(
+        self,
+        call: _Call,
+        job: Optional[str],
+        present: Sequence[RuleSpec],
+        absent: Sequence[str],
+    ) -> None:
+        """Run the read-back of an activation; a failure names the job."""
+        try:
+            self._read_back(call, present, absent)
+        except _Abort as stop:
+            failure = dataclasses.replace(stop.failure, activation_id=job)
+            raise _Abort(failure) from None
 
     def _remove_rules(
         self, call: _Call, names: Sequence[str], rule_id: str
@@ -1296,9 +1340,7 @@ class PaloAltoPanosAdapter:
         job = self._commit(call)
         if job is not None:
             self._await_job(call, job)
-        if not self._in_force(call, [], names):
-            detail = "the rule is still in the running configuration"
-            raise _Abort(_Failure(VENDOR_ERROR, False, detail, activation_id=job))
+        self._read_back_after(call, job, [], names)
         return self._done(call, STATE_ABSENT, rule_id=rule_id, activation_id=job)
 
     def _apply_provider(self, call: _Call, plan: translate.ProviderPlan) -> RuleResult:
@@ -1311,12 +1353,12 @@ class PaloAltoPanosAdapter:
         if deny_entry is not None:
             view = translate.rule_view(deny_entry)
             call.observed = self._observed(call, view)
-            if not translate.rule_matches(plan.deny, view):
-                raise _conflict(f"rule {plan.deny.name} exists with other content")
+            self._require_match(call, plan.deny, view, "present")
         pass_view: Optional[RuleView] = None
         if pass_entry is not None:
             pass_view = translate.rule_view(pass_entry)
-            # Only the sources of the pass rule may differ from the plan.
+            # Only the sources of the pass rule may differ from the plan;
+            # they are what a changed exempt list changes in place.
             expected = RuleSpec(
                 name=plan.pass_rule_name,
                 sources=pass_view.sources,
@@ -1325,8 +1367,7 @@ class PaloAltoPanosAdapter:
                 action=assumptions.RULE_ACTION_ALLOW,
                 description="",
             )
-            if not translate.rule_matches(expected, pass_view):
-                raise _conflict(f"rule {plan.pass_rule_name} exists with other content")
+            self._require_match(call, expected, pass_view, "present")
         if deny_entry is None:
             self._require_anchor(call)
         before = len(call.undo)
