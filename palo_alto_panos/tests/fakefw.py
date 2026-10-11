@@ -18,6 +18,7 @@ model, not evidence: nothing here was received from a firewall.
 from __future__ import annotations
 
 import html
+import ipaddress
 import json
 import re
 from dataclasses import dataclass, field
@@ -233,6 +234,9 @@ class FakeFirewall:
         self.faults: List[Fault] = []
         self.received: List[Request] = []
         self.issued = 0
+        # Administrators whose role also holds the XML API item `config`
+        # (the lab's `ep-fw-api-wide`), whatever `role` says for the rest.
+        self.wide_admins: Set[str] = set()
 
     # ------------------------------------------------------------------
     # Set-up helpers for tests
@@ -252,6 +256,12 @@ class FakeFirewall:
         configs = [self.candidate] + ([self.running] if running else [])
         for config in configs:
             config.objects(kind)[str(entry["@name"])] = json.loads(json.dumps(entry))
+
+    def add_admin(self, key: str, admin: str, wide: bool = False) -> None:
+        """Give another administrator an API key, with the wide role or not."""
+        self.keys[key] = admin
+        if wide:
+            self.wide_admins.add(admin)
 
     def stage_as(self, admin: str, change: Callable[[Config], None]) -> None:
         """Change the candidate as another administrator, uncommitted."""
@@ -570,7 +580,8 @@ class FakeFirewall:
                 "<msg>Invalid Credential</msg></result></response>",
                 403,
             )
-        allowed = {"commit", "op"} | ({"config"} if self.role == "wide" else set())
+        wide = self.role == "wide" or admin in self.wide_admins
+        allowed = {"commit", "op"} | ({"config"} if wide else set())
         if kind not in allowed:
             text = ROLE_REFUSAL.format(kind=kind)
             return WireResponse(403, {}, text.encode())
@@ -700,15 +711,142 @@ class FakeFirewall:
                 f"<admin>{html.escape(admin)}</admin><type>API</type>"
                 "</entry></admins></result></response>"
             )
+        if cmd == "<show><config><running></running></config></show>":
+            return self._export(self.running)
         read = re.fullmatch(
             r"<show><config><running><xpath>(.*)</xpath></running></config></show>",
             cmd,
         )
         if read is not None:
             return self._read_running(html.unescape(read.group(1)))
+        lock = self._lock_command(admin, cmd)
+        if lock is not None:
+            return lock
+        match = re.fullmatch(
+            r"<test><security-policy-match>(.*)</security-policy-match></test>", cmd
+        )
+        if match is not None:
+            return self._policy_match(match.group(1))
         return xml_answer(
             "<response status='error' code='17'><msg>Invalid command</msg></response>"
         )
+
+    def _export(self, config: Config) -> WireOutcome:
+        """Answer the read of a whole configuration (a model of it)."""
+        vsys = html.escape(self.vsys, quote=True)
+        rules = "".join(to_xml(entry) for entry in config.rules)
+        addresses = "".join(to_xml(e) for e in config.addresses.values())
+        services = "".join(to_xml(e) for e in config.services.values())
+        return xml_answer(
+            "<response status='success'><result><config><devices>"
+            "<entry name='localhost.localdomain'><vsys>"
+            f"<entry name='{vsys}'><address>{addresses}</address>"
+            f"<service>{services}</service><rulebase><security><rules>{rules}"
+            "</rules></security></rulebase></entry></vsys></entry></devices>"
+            "</config></result></response>"
+        )
+
+    def _lock_command(self, admin: str, cmd: str) -> Optional[WireOutcome]:
+        """Take, drop or show a configuration or commit lock (assumed forms)."""
+        found = re.fullmatch(
+            r"<request><(config|commit)-lock><(add|remove)>.*</\2></\1-lock></request>",
+            cmd,
+        )
+        if found is not None:
+            kind, verb = found.group(1), found.group(2)
+            holder = self.config_lock if kind == "config" else self.commit_lock
+            if verb == "add":
+                if holder not in (None, admin):
+                    return xml_answer(
+                        "<response status='error'><msg><line>"
+                        f"{kind} is locked by {html.escape(holder or '')}"
+                        "</line></msg></response>"
+                    )
+                holder = admin
+            elif holder == admin:
+                holder = None
+            if kind == "config":
+                self.config_lock = holder
+            else:
+                self.commit_lock = holder
+            return xml_answer(
+                "<response status='success'><result>done</result></response>"
+            )
+        shown = re.fullmatch(r"<show><(config|commit)-locks></\1-locks></show>", cmd)
+        if shown is None:
+            return None
+        kind = shown.group(1)
+        holder = self.config_lock if kind == "config" else self.commit_lock
+        entries = ""
+        if holder is not None:
+            entries = (
+                f"<entry name='{html.escape(holder)}'>"
+                f"<name>{html.escape(holder)}</name><type>{kind}</type></entry>"
+            )
+        return xml_answer(
+            f"<response status='success'><result><{kind}-locks>{entries}"
+            f"</{kind}-locks></result></response>"
+        )
+
+    def _policy_match(self, fields_xml: str) -> WireOutcome:
+        """Answer `test security-policy-match` from the running rulebase.
+
+        The first rule that matches zones, source, destination and TCP port
+        is named; an FQDN object or a named group never matches here.
+        """
+        fields = dict(re.findall(r"<([a-z-]+)>([^<]*)</\1>", fields_xml))
+        for entry in self.running.rules:
+            if entry.get("disabled") == "yes":
+                continue
+            checks = (
+                self._zone_ok(entry, "from", fields.get("from", "")),
+                self._zone_ok(entry, "to", fields.get("to", "")),
+                self._address_ok(entry, "source", fields.get("source", "")),
+                self._address_ok(entry, "destination", fields.get("destination", "")),
+                self._port_ok(entry, fields.get("destination-port", "")),
+            )
+            if all(checks):
+                name = html.escape(str(entry["@name"]), quote=True)
+                return xml_answer(
+                    "<response status='success'><result><rules>"
+                    f'<entry name="{name}"><index>1</index></entry>'
+                    "</rules></result></response>"
+                )
+        return xml_answer(
+            "<response status='success'><result><rules/></result></response>"
+        )
+
+    @staticmethod
+    def _zone_ok(entry: Entry, field_name: str, zone: str) -> bool:
+        """Tell whether a rule's zone list admits a zone."""
+        members = entry.get(field_name, {}).get("member", [])
+        return "any" in members or zone in members
+
+    def _address_ok(self, entry: Entry, field_name: str, value: str) -> bool:
+        """Tell whether a rule's address list admits an address."""
+        members = entry.get(field_name, {}).get("member", [])
+        if "any" in members:
+            return True
+        for member in members:
+            spec = self.running.addresses.get(member, {}).get("ip-netmask", member)
+            try:
+                network = ipaddress.ip_network(spec, strict=False)
+                if ipaddress.ip_address(value) in network:
+                    return True
+            except ValueError:
+                continue
+        return False
+
+    def _port_ok(self, entry: Entry, port: str) -> bool:
+        """Tell whether a rule's service list admits a TCP port."""
+        members = entry.get("service", {}).get("member", [])
+        if "any" in members or "application-default" in members:
+            return True
+        for member in members:
+            service = self.running.services.get(member, {})
+            if str(service.get("protocol", {}).get("tcp", {}).get("port")) == port:
+                return True
+        return False
 
     def _job(self, job_id: str) -> WireOutcome:
         """Answer the status of one job, moving it on by one poll."""
@@ -756,6 +894,24 @@ class FakeFirewall:
                 f'<response status="success"><result total-count="{count}" '
                 f'count="{count}"><rules>{entries}</rules></result></response>'
             )
+        vsys_node = parent[: -len("/rulebase/security/rules")]
+        for kind in ("address", "service"):
+            if xpath == f"{vsys_node}/{kind}":
+                entries = "".join(
+                    to_xml(entry) for entry in config.objects(kind).values()
+                )
+                return xml_answer(
+                    f'<response status="success"><result><{kind}>{entries}'
+                    f"</{kind}></result></response>"
+                )
+            one = f"{vsys_node}/{kind}/entry[@name='"
+            if xpath.startswith(one) and xpath.endswith("']"):
+                found = config.objects(kind).get(xpath[len(one) : -2])
+                if found is not None:
+                    return xml_answer(
+                        '<response status="success"><result total-count="1">'
+                        f"{to_xml(found)}</result></response>"
+                    )
         prefix = parent + "/entry[@name='"
         if xpath.startswith(prefix) and xpath.endswith("']"):
             entry = config.rule(xpath[len(prefix) : -2])

@@ -5,9 +5,10 @@
 [tool.pytest.ini_options]
 pythonpath = ["src", "tests"]
 testpaths = ["tests"]
-addopts = "--strict-markers -m 'not integration'"
+addopts = "--strict-markers -m 'not lab and not integration'"
 markers = [
-    "integration: needs a lab PAN-OS firewall; skipped unless PANOS_LAB_URL is set",
+    "lab: drives a real PAN-OS firewall (tests/acceptance); deselected by default, never skipped",
+    "integration: retired marker of the pilot's integration suite; deselected by default",
 ]
 
 [tool.coverage.run]

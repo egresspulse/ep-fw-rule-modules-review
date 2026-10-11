@@ -1,0 +1,412 @@
+"""The acceptance scenarios, run offline against `FakeFirewall`.
+
+Every scenario of `tests/acceptance/test_lab.py` lives in `tests/scenarios.py`
+and runs here too, on the same bench, with the in-memory firewall instead of
+a network: the logic of each scenario, of the recording wire, of the second
+administrator and of the session clean-up runs in every default test run.
+The fake models the lab: the rule `lab-allow-outbound` (allow, trust to
+untrust, any), the zones trust and untrust, the narrow account and a second
+account with the wide role. It is a model, not evidence (see `fakefw.py`).
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Iterator, Tuple
+
+import pytest
+import scenarios
+from bench import (
+    FAKE_MARKER,
+    Bench,
+    BenchError,
+    BenchSettings,
+    RecordingWire,
+    new_run_id,
+    settings_from_environment,
+    strip_one_newline,
+    strip_run,
+)
+from fakefw import ADMIN, OTHER_ADMIN, FakeFirewall, allow_rule
+from support import BASE_URL, FAKE_API_KEY, FAKE_CA_PEM, fake_resolver
+
+from palo_alto_panos.transport import WireResponse
+
+WIDE_KEY = "FAKE-WIDE-KEY-not-a-real-key"
+RUN_ID = "20261011120000-0a1b2c"
+PREFIX = "EP-ACCEPT-" + RUN_ID
+
+
+def fake_settings() -> BenchSettings:
+    """Return bench settings that match the fake's model of the lab."""
+    return BenchSettings(
+        url=BASE_URL,
+        ca_pem=FAKE_CA_PEM,
+        key=FAKE_API_KEY,
+        wide_key=WIDE_KEY,
+        admin=ADMIN,
+        wide_admin=OTHER_ADMIN,
+        rest_version="v11.1",
+        vsys="vsys1",
+        from_zone="trust",
+        to_zone="untrust",
+        anchor="lab-allow-outbound",
+        sources=("192.0.2.10", "192.0.2.11", "192.0.2.12"),
+        destination="198.51.100.10",
+        fqdn="blocked.acceptance.example",
+        deadline_seconds=25.0,
+        job_seconds=60.0,
+        run_id=RUN_ID,
+    )
+
+
+def fake_bench(record_dir: Path | None = None) -> Tuple[Bench, FakeFirewall]:
+    """Return a bench on a fresh fake firewall that looks like the lab."""
+    fw = FakeFirewall()
+    fw.add_running_rule(allow_rule("lab-allow-outbound"))
+    fw.add_admin(WIDE_KEY, OTHER_ADMIN, wide=True)
+    bench = Bench(
+        fake_settings(),
+        lambda ca_pem, address: fw,
+        resolver=fake_resolver,
+        sleep=lambda seconds: None,
+        record_dir=record_dir,
+        marker=FAKE_MARKER,
+    )
+    return bench, fw
+
+
+def run_names(fw: FakeFirewall) -> list[str]:
+    """Return every name of the run left anywhere on the fake."""
+    found = []
+    for config in (fw.candidate, fw.running):
+        names = config.names() + list(config.addresses) + list(config.services)
+        found += [name for name in names if name.startswith(PREFIX)]
+    return found
+
+
+@pytest.fixture()
+def lab() -> Iterator[Bench]:
+    """One scenario on its own fake; the bench's clean-up must leave nothing."""
+    bench, fw = fake_bench()
+    bench.begin()
+    yield bench
+    bench.finish("offline")
+    assert bench.cleanup() == {}
+    assert run_names(fw) == []
+    assert fw.config_lock is None and fw.commit_lock is None
+    assert fw.running.names()[-1] == "lab-allow-outbound"
+
+
+def test_scenario_1_add_block(lab: Bench) -> None:
+    """Scenario 1."""
+    scenarios.scenario_1_add_block(lab)
+
+
+def test_scenario_2_same_request_again(lab: Bench) -> None:
+    """Scenario 2."""
+    scenarios.scenario_2_same_request_again(lab)
+
+
+def test_scenario_3_moved_copy(lab: Bench) -> None:
+    """Scenario 3, the moved copy."""
+    scenarios.scenario_3_moved_copy(lab)
+
+
+def test_scenario_3_narrowed_copy(lab: Bench) -> None:
+    """Scenario 3, the narrowed copy."""
+    scenarios.scenario_3_narrowed_copy(lab)
+
+
+def test_scenario_4_remove(lab: Bench) -> None:
+    """Scenario 4."""
+    scenarios.scenario_4_remove(lab)
+
+
+def test_scenario_5_staged_then_activate(lab: Bench) -> None:
+    """Scenario 5."""
+    scenarios.scenario_5_staged_then_activate(lab)
+
+
+def test_scenario_6_list_managed_rules(lab: Bench) -> None:
+    """Scenario 6."""
+    scenarios.scenario_6_list_managed_rules(lab)
+
+
+@pytest.mark.parametrize("kind", ["config", "commit"])
+def test_scenario_7_lock(lab: Bench, kind: str) -> None:
+    """Scenario 7, each lock on its own."""
+    scenarios.scenario_7_lock(lab, kind)
+
+
+def test_scenario_8_fqdn_destination(lab: Bench) -> None:
+    """Scenario 8."""
+    scenarios.scenario_8_fqdn_destination(lab)
+
+
+def test_scenario_9_missing_zone(lab: Bench) -> None:
+    """Scenario 9; the fake answers as the vendor's example (VALIDATION)."""
+    scenarios.scenario_9_missing_zone(lab)
+    assert lab.notes["V1.13 missing zone"]["error_class"] == "VALIDATION"
+
+
+def test_p4_placement(lab: Bench) -> None:
+    """P4."""
+    scenarios.p4_placement(lab)
+
+
+def test_p5_shared_object_stays(lab: Bench) -> None:
+    """P5."""
+    scenarios.p5_shared_object_stays(lab)
+
+
+def test_p6_deleted_by_hand(lab: Bench) -> None:
+    """P6."""
+    scenarios.p6_deleted_by_hand(lab)
+
+
+def test_p7_staged_batch(lab: Bench) -> None:
+    """P7."""
+    scenarios.p7_staged_batch(lab)
+
+
+def test_p9_clean_failure(lab: Bench) -> None:
+    """P9."""
+    scenarios.p9_clean_failure(lab)
+
+
+def test_p10_provider_block(lab: Bench) -> None:
+    """P10."""
+    scenarios.p10_provider_block(lab)
+
+
+def test_p11_authentication(lab: Bench) -> None:
+    """P11."""
+    scenarios.p11_authentication(lab)
+
+
+def test_p12_no_key_in_debug_lines(lab: Bench) -> None:
+    """P12, the log part (TLS and the refusing port need the lab)."""
+    scenarios.p12_no_key_in_debug_lines(lab)
+
+
+def test_p13_scope(lab: Bench) -> None:
+    """P13."""
+    scenarios.p13_scope(lab)
+
+
+def test_p13_scope_sees_a_change_outside_the_run(lab: Bench) -> None:
+    """P13 must fail when an entry outside the run changes meanwhile."""
+    fw = lab.recorder.inner
+    assert isinstance(fw, FakeFirewall)
+    original = lab.adapter.apply_block_rule
+
+    def apply_and_disturb(ctx, payload):  # type: ignore[no-untyped-def]
+        result = original(ctx, payload)
+        rule = fw.running.rule("lab-allow-outbound")
+        assert rule is not None
+        rule["source"] = {"member": ["10.9.9.9"]}
+        return result
+
+    lab.adapter.apply_block_rule = apply_and_disturb  # type: ignore[method-assign]
+    with pytest.raises(AssertionError, match="outside the run prefix"):
+        scenarios.p13_scope(lab)
+    rule = fw.running.rule("lab-allow-outbound")
+    assert rule is not None
+    rule["source"] = {"member": ["any"]}
+
+
+def test_p14_read_back_refused(lab: Bench) -> None:
+    """P14."""
+    scenarios.p14_read_back_refused(lab)
+
+
+def test_v121_probe(lab: Bench) -> None:
+    """The V1.21 probe; the fake lists the caller only."""
+    probes = scenarios.v121_probe(lab)
+    assert probes["module key"]["proof_holds"] == {ADMIN: True, OTHER_ADMIN: False}
+    assert probes["wide key"]["proof_holds"] == {ADMIN: False, OTHER_ADMIN: True}
+
+
+# ----------------------------------------------------------------------
+# The bench itself
+# ----------------------------------------------------------------------
+
+
+def test_p9_fails_when_the_fault_does_not_hold() -> None:
+    """Finding 1: a fault the transport retries away must fail the test."""
+    bench, _ = fake_bench()
+    bench.begin()
+    original = bench.recorder.refuse
+
+    def once(match, outcome):  # type: ignore[no-untyped-def]
+        refusal = original(match, outcome)
+        seen = {"hits": 0}
+
+        def first_only(request):  # type: ignore[no-untyped-def]
+            if match(request) and seen["hits"] == 0:
+                seen["hits"] += 1
+                return True
+            return False
+
+        refusal.match = first_only
+        return refusal
+
+    bench.recorder.refuse = once  # type: ignore[method-assign]
+    with pytest.raises(BenchError, match="did not hold"):
+        scenarios.p9_clean_failure(bench)
+    bench.cleanup()
+
+
+def test_cleanup_removes_only_the_run_and_commits_as_the_module() -> None:
+    """Teardown: run names in candidate and running go; nothing else moves."""
+    bench, fw = fake_bench()
+    bench.begin()
+    ctx = bench.context()
+    for tag, activate in (("left-a", True), ("left-b", False)):
+        result = bench.adapter.apply_block_rule(
+            ctx, bench.block(tag, activate=activate)
+        )
+        assert result.succeeded
+    fw.add_running_rule(
+        allow_rule("EP-other-team-rule", **{"from": {"member": ["dmz"]}})
+    )
+    before = fw.running.rule("lab-allow-outbound")
+    left = bench.cleanup()
+    assert left == {}
+    assert run_names(fw) == []
+    assert fw.running.names() == ["EP-other-team-rule", "lab-allow-outbound"] or (
+        fw.running.names() == ["lab-allow-outbound", "EP-other-team-rule"]
+    )
+    assert fw.running.rule("lab-allow-outbound") == before
+    committers = {job.admin for job in fw.jobs.values()}
+    assert committers == {ADMIN}
+
+
+def test_cleanup_releases_a_lock_it_took() -> None:
+    """Teardown: a lock the bench took is released before anything else."""
+    bench, fw = fake_bench()
+    bench.begin()
+    bench.take_lock("commit")
+    assert fw.commit_lock == OTHER_ADMIN
+    bench.cleanup()
+    assert fw.commit_lock is None
+
+
+def test_client_refuses_to_change_a_name_outside_the_run() -> None:
+    """The bench never touches an object without the run prefix."""
+    bench, fw = fake_bench()
+    for call in (
+        lambda: bench.own.delete("rule", "lab-allow-outbound"),
+        lambda: bench.second.move_rule("lab-allow-outbound", "top"),
+        lambda: bench.own.delete("address", "EP-ACCEPT-"),
+    ):
+        with pytest.raises(BenchError, match="not of this run"):
+            call()
+    assert not [r for r in fw.received if r.method != "GET"]
+
+
+def test_recordings_are_marked_redacted_and_ascii(tmp_path: Path) -> None:
+    """The recorder writes each exchange, redacted, with its marker."""
+    bench, _ = fake_bench(tmp_path)
+    bench.begin()
+    result = bench.adapter.apply_block_rule(bench.context(), bench.block("rec"))
+    assert result.succeeded
+    bench.finish("test_recorded")
+    bench.cleanup()
+    written = tmp_path / "test_recorded.json"
+    text = written.read_text(encoding="ascii")
+    data = json.loads(text)
+    assert data["marker"] == FAKE_MARKER
+    assert data["exchanges"]
+    assert FAKE_API_KEY not in text and WIDE_KEY not in text
+    assert "***REDACTED***" in text
+    notes = json.loads((tmp_path / "notes.json").read_text(encoding="ascii"))
+    assert notes["cleanup leftovers"] == {}
+
+
+def test_recorder_refuses_to_save_a_secret(tmp_path: Path) -> None:
+    """A secret that escaped redaction stops the save."""
+    wire = RecordingWire(FakeFirewall(), ["s3cr3t"])
+    wire.exchanges.append({"note": "s3cr3t"})
+    with pytest.raises(BenchError, match="secret"):
+        wire.save(tmp_path / "x.json", FAKE_MARKER, "x")
+    assert not (tmp_path / "x.json").exists()
+
+
+def test_settings_fail_clearly_without_the_four_variables() -> None:
+    """A missing variable fails the suite with every missing name listed."""
+    with pytest.raises(BenchError) as raised:
+        settings_from_environment({"PANOS_LAB_URL": "https://fw.lab.example"})
+    message = str(raised.value)
+    for name in ("PANOS_LAB_CA_FILE", "PANOS_LAB_KEY_FILE", "PANOS_LAB_WIDE_KEY_FILE"):
+        assert name in message
+    assert "PANOS_LAB_URL " not in message
+
+
+def test_settings_read_keys_from_files_only(tmp_path: Path) -> None:
+    """Keys come from their files with one line break removed; defaults hold."""
+    (tmp_path / "ca.pem").write_text(FAKE_CA_PEM, encoding="ascii")
+    (tmp_path / "narrow").write_text("NARROW-KEY\n", encoding="ascii")
+    (tmp_path / "wide").write_text("WIDE-KEY\n\n", encoding="ascii")
+    environ = {
+        "PANOS_LAB_URL": "https://fw.lab.example/",
+        "PANOS_LAB_CA_FILE": str(tmp_path / "ca.pem"),
+        "PANOS_LAB_KEY_FILE": str(tmp_path / "narrow"),
+        "PANOS_LAB_WIDE_KEY_FILE": str(tmp_path / "wide"),
+    }
+    settings = settings_from_environment(environ, run_id=RUN_ID)
+    assert (settings.key, settings.wide_key) == ("NARROW-KEY", "WIDE-KEY\n")
+    assert settings.prefix == PREFIX
+    assert (settings.admin, settings.wide_admin) == (
+        "ep-firewall-svc",
+        "ep-firewall-svc-wide",
+    )
+    assert (settings.rest_version, settings.vsys, settings.anchor) == (
+        "v11.1",
+        "vsys1",
+        "lab-allow-outbound",
+    )
+    assert settings.refusing_url == "https://fw.lab.example:1"
+    assert "NARROW-KEY" not in repr(settings) and "WIDE-KEY" not in repr(settings)
+    assert strip_one_newline("k\r\n") == "k"
+
+
+def test_run_id_is_utc_time_and_random_hex() -> None:
+    """The run id: UTC timestamp plus random hex; the prefix fits A.5."""
+    run_id = new_run_id()
+    stamp, token = run_id.split("-")
+    assert len(stamp) == 14 and stamp.isdigit()
+    assert len(token) == 6 and int(token, 16) >= 0
+    assert len("EP-ACCEPT-" + run_id) <= 32
+    assert new_run_id() != new_run_id()
+
+
+def test_strip_run_leaves_only_what_is_outside_the_run() -> None:
+    """P13 (finding 8): the comparison sees a change inside other entries."""
+    before = (
+        "<config><rules><entry name='lab-allow-outbound'><action>allow</action>"
+        "</entry></rules></config>"
+    )
+    during = (
+        f"<config><rules><entry name='{PREFIX}-r'><action>drop</action></entry>"
+        "<entry name='lab-allow-outbound'><action>allow</action>"
+        f"<source><member>{PREFIX}-src</member></source></entry></rules></config>"
+    )
+    changed = before.replace("allow</action>", "deny</action>")
+    assert strip_run(before, PREFIX) != strip_run(changed, PREFIX)
+    stripped = strip_run(during, PREFIX)
+    assert PREFIX not in stripped
+    assert strip_run(during, PREFIX).replace("<source />", "") == strip_run(
+        before, PREFIX
+    )
+
+
+def test_recording_wire_passes_answers_through() -> None:
+    """The wrapper changes nothing it does not refuse."""
+    fw = FakeFirewall()
+    wire = RecordingWire(fw, [])
+    outcome = wire.send(BASE_URL + "/api/?type=op&cmd=x", "POST", {}, None, 1.0)
+    assert isinstance(outcome, WireResponse)
+    assert wire.exchanges[0]["response"]["status"] == outcome.status
