@@ -1,0 +1,13 @@
+D1 probe, key: narrow, host: LAB-MGMT-ADDRESS, vsys: vsys1, rule: lab-allow-outbound, 2026-10-10T05:43:13Z
+| request                            | http   | status   | code  | rule seen | absent seen | bytes  | message |
+|---|---|---|---|---|---|---|---|
+| C0 op: show system info            | 200    | success  | -     | no        | no        |   2274 |  |
+| A1 config show, existing rule      | 403    | -        | -     | no        | no        |    133 | API Error: Type [config] not authorized for user role. |
+| A2 config show, absent rule        | 403    | -        | -     | no        | no        |    133 | API Error: Type [config] not authorized for user role. |
+| A3 config show, wrong path         | 403    | -        | -     | no        | no        |    133 | API Error: Type [config] not authorized for user role. |
+| A4 config get (candidate), existing | 403    | -        | -     | no        | no        |    133 | API Error: Type [config] not authorized for user role. |
+| B1 op show config running, existing | 200    | success  | -     | yes       | no        |    496 |  |
+| B2 op show config running, absent  | 200    | error    | -     | no        | no        |     72 | No such node |
+| B3 op show config running, wrong path | 200    | error    | -     | no        | no        |     72 | No such node |
+| B4 op show config running, no xpath | 200    | success  | -     | yes       | no        |  64772 |  |
+| C1 op show running security-policy | 200    | success  | -     | yes       | no        |   1293 |  |
