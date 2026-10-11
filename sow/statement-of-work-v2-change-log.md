@@ -14,7 +14,7 @@ Row counts per source series (counted from the table below):
 | Client decisions | D1 to D4 | 4 |
 | Total | | 90 |
 
-Dispositions: CHANGED (the text of version 2 differs), OPEN DECISION (a marked block; version 1's wording stays in force), NO CHANGE (with the reason), BUILD INSTRUCTION (belongs to the instructions for a build, not to the contract).
+Dispositions: CHANGED (the text of version 2 differs), OPEN DECISION (a block the Client decided on 2026-10-11; see "Decisions on the open questions" below), NO CHANGE (with the reason), BUILD INSTRUCTION (belongs to the instructions for a build, not to the contract).
 
 Totals by disposition: CHANGED 56 (one of them, conformance 2, also carries an open decision), OPEN DECISION 25, NO CHANGE 6, BUILD INSTRUCTION 3 (builder B1 and B2 and conformance 17). Sum 90. The 25 rows marked OPEN DECISION point to 14 of the 16 blocks; OD-LAB is carried by the row of conformance 2 and OD-VERIFY-INPUT by the row of D3.
 
@@ -164,25 +164,25 @@ Check Point (Part 4):
 
 All three parts: the open decisions of Part A apply to them as they stand (deadline, addresses, TLS, answer size, list fault, provider block identifier, `activate()`, failed batch, the input of `verify_status`). Each part also needs its own statement of how the module decides that a rule above allows the same traffic (A.2.14), of the proof of absence (A.4.6), of which configuration the list reads (A.4.8) and of the privileges a read cannot prove (A.4.3).
 
-## Open decisions
+## Decisions on the open questions
 
-16 blocks, in the order the Client should answer them. The first eleven change what the module does or its interface and block a rebuild of the module. The last five change limits and acceptance.
+16 blocks, decided by the Client on 2026-10-11 in this order. In version 2 each block now reads `DECIDED` where it stands.
 
-| Order | Id | Question in short | Recommended | Where |
+| Order | Id | Question in short | Decided | Where |
 |---|---|---|---|---|
-| 1 | OD-DEADLINE | Is the deadline a hard bound on the whole call | (a) hard bound, with a ceiling the Client sets | A.2.11 |
+| 1 | OD-DEADLINE | Is the deadline a hard bound on the whole call | (a) hard bound; deadline set at integration, default 30 s, not in the context | A.2.11 |
 | 2 | OD-VERIFY-INPUT | What does `verify_status` compare the content against, having a rule name only | (a) the method takes the rule payload | A.4, below the method table |
-| 3 | OD-LIST-FAULT | How does `list_managed_rules` report a fault | (a) a result object | A.4, below the method table |
+| 3 | OD-LIST-FAULT | How does `list_managed_rules` report a fault | (a) a result object (`ListResult`) | A.4, below the method table |
 | 4 | OD-PROVIDER-ID | How does `remove_provider_block` learn the pass rule's name | (b) two parameters | A.4, below the method table |
 | 5 | OD-ACTIVATE | What must `activate()` read back | (a) list the managed rules and read each one back | A.4, below the method table |
 | 6 | OD-COMMIT-ADMIN | How is the commit administrator known and checked | (a) required or equal to the user name, and proved against the firewall | 1.2 |
-| 7 | OD-REMOVE-UNDO | What happens to staged deletions when a removal fails | (a) restore the rule at its position and the objects | 1.5 |
+| 7 | OD-REMOVE-UNDO | What happens to staged deletions when a removal fails | retry with incremental backoff inside the deadline, then restore the rule at its position and the objects | 1.5 |
 | 8 | OD-ERRTABLE | How is an error body read when its codes disagree | (a) the top-level code decides | 1.5 |
-| 9 | OD-COMMIT-UNKNOWN | What after a commit request with no answer | (a) no repeat, no undo, a retryable fault | 1.3 |
-| 10 | OD-UNDO-BUDGET | What when the budget runs out before the undo is done | (a) a reserved share of the budget, leftovers named | A.2.8 |
+| 9 | OD-COMMIT-UNKNOWN | What after a commit request with no answer | no repeat, no undo, retryable fault with `retry_after_seconds` (default 900); the Client's platform stores and settles it | 1.3 |
+| 10 | OD-UNDO-BUDGET | What when the budget runs out before the undo is done | (a) a reserved share of the budget (default 20 percent), leftovers named | A.2.8 |
 | 11 | OD-BATCH | Who removes a batch whose commit failed | (a) the module names the staged rules; the Rules Engine acts | A.4, below the method table |
-| 12 | OD-ADDR | Which addresses may `mgmt_url` resolve to | (a) the module resolves once, refuses by rule and allow-list, connects to that address | A.2.13 |
+| 12 | OD-ADDR | Which addresses may `mgmt_url` resolve to | (a) resolve once, refuse by rule and allow-list, connect to that address | A.2.13 |
 | 13 | OD-TLS | Which TLS versions may be negotiated | (a) TLS 1.3 only, no option | A.2.12 |
-| 14 | OD-SIZE | A ceiling on answer size and on returned text | (a) fixed ceilings in Part A | A.2.13 |
+| 14 | OD-SIZE | A ceiling on answer size and on returned text | (a) fixed ceilings: 4 MiB per answer, 10,000 list entries, 1,024 characters per returned string | A.2.13 |
 | 15 | OD-XML | Which encodings of an XML answer are accepted | (a) UTF-8 only | 1.5 |
 | 16 | OD-LAB | Whose lab run is required for acceptance | (a) both labs, as version 1 says | A.10 |
