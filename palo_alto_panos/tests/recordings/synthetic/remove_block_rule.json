@@ -304,6 +304,46 @@
     },
     {
       "request": {
+        "method": "GET",
+        "path": "/restapi/v11.1/Objects/Addresses",
+        "query": [
+          [
+            "location",
+            "vsys"
+          ],
+          [
+            "vsys",
+            "vsys1"
+          ],
+          [
+            "name",
+            "EP-src-10-0-1-10"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "@status": "success",
+          "@code": "19",
+          "result": {
+            "@count": "1",
+            "@total-count": "1",
+            "entry": [
+              {
+                "@name": "EP-src-10-0-1-10",
+                "ip-netmask": "10.0.1.10/32"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "request": {
         "method": "DELETE",
         "path": "/restapi/v11.1/Objects/Addresses",
         "query": [
@@ -330,6 +370,46 @@
           "@status": "success",
           "@code": "20",
           "msg": "command succeeded"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/restapi/v11.1/Objects/Addresses",
+        "query": [
+          [
+            "location",
+            "vsys"
+          ],
+          [
+            "vsys",
+            "vsys1"
+          ],
+          [
+            "name",
+            "EP-dst-blocked-a-lab-example"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "@status": "success",
+          "@code": "19",
+          "result": {
+            "@count": "1",
+            "@total-count": "1",
+            "entry": [
+              {
+                "@name": "EP-dst-blocked-a-lab-example",
+                "fqdn": "blocked-a.lab.example"
+              }
+            ]
+          }
         }
       }
     },

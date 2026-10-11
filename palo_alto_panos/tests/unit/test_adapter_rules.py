@@ -11,7 +11,7 @@ import logging
 from typing import Any, Dict, List
 
 import pytest
-from fakefw import FakeFirewall, to_xml
+from fakefw import ADMIN, FakeFirewall, to_xml
 from support import (
     DST_OBJECT,
     FAKE_API_KEY,
@@ -40,7 +40,7 @@ from support import (
     xml_answer,
 )
 
-from synthetic import written_rule
+from synthetic import block_in_force, written_rule
 
 from palo_alto_panos import (
     Context,
@@ -983,40 +983,33 @@ def test_health_check_failures_and_the_version_as_read() -> None:
 
 def test_removal_staged_earlier_is_committed_without_a_second_delete() -> None:
     """A retry of a failed removal finishes it: commit and confirm."""
-    steps = [
-        rest_absent(),
-        running_xml(),
-        rest_entries([rule_entry("customer-allow-web", **FOREIGN)]),
-        rest_done(),
-        rest_done(),
-        rest_done(),
-        commit_ok(11),
-        job_xml(11, "FIN", "OK"),
-        *ABSENT_IN_FORCE,
-    ]
-    wire = ScriptedWire(steps)
-    result = adapter_with(wire).remove_block_rule(make_context(), RULE)
+    fw = FakeFirewall()
+    block_in_force(fw)
+    fw.stage_as(ADMIN, lambda config: config.rules.clear())
+    result = adapter_with(fw).remove_block_rule(make_context(), RULE)
     assert (result.succeeded, result.state) == (True, "absent")
-    assert deleted(wire) == [SRC_OBJECT, DST_OBJECT, SVC_OBJECT]
+    deletes = [r.query["name"] for r in fw.received if r.method == "DELETE"]
+    assert deletes == [SRC_OBJECT, DST_OBJECT, SVC_OBJECT]
+    assert fw.running.rule(RULE) is None
 
 
 def test_object_still_in_use_elsewhere_is_left_without_an_error() -> None:
-    """Section 1.4: PAN-OS refuses to delete what is referenced; that is fine."""
-    in_use = rest_error(3, "Reference count not zero", 10)
-    steps = [
-        rest_entries([rule_entry()]),
-        rest_entries([rule_entry()]),
-        rest_done(),
-        in_use,
-        rest_done(),
-        rest_done(),
-        commit_ok(12),
-        job_xml(12, "FIN", "OK"),
-        *ABSENT_IN_FORCE,
-    ]
-    wire = ScriptedWire(steps)
-    result = adapter_with(wire).remove_block_rule(make_context(), RULE)
-    assert result.succeeded is True
+    """A.4.5: PAN-OS refuses to delete what is referenced; that is fine.
+
+    A rule outside the managed prefix uses the destination object through
+    something the module cannot see (here: the firewall refuses the delete
+    with cause 10); the object stays and the removal succeeds.
+    """
+    fw = FakeFirewall()
+    block_in_force(fw)
+    fw.fail(
+        lambda r: r.method == "DELETE" and r.query.get("name") == DST_OBJECT,
+        rest_error(3, "Reference count not zero", 10),
+    )
+    result = adapter_with(fw).remove_block_rule(make_context(), RULE)
+    assert (result.succeeded, result.state) == (True, "absent")
+    assert DST_OBJECT in fw.running.addresses
+    assert SRC_OBJECT not in fw.running.addresses
 
 
 def test_removal_never_deletes_what_does_not_carry_the_prefix() -> None:

@@ -70,8 +70,10 @@ from .classify import (
     classify_xml,
 )
 from .contract import (
+    ACTIVATION_FAILED,
     AUTH_FAILED,
     CONFLICT,
+    LOCKED,
     NOT_FOUND,
     STATE_ABSENT,
     STATE_ACTIVATING,
@@ -132,6 +134,13 @@ DEFAULT_UNDO_SHARE = 0.2
 # OD-COMMIT-UNKNOWN: the time, in seconds, after which the Client's platform
 # settles a commit of unknown fate with verify_status, when it sets none.
 DEFAULT_RETRY_AFTER_SECONDS = 900
+
+# OD-REMOVE-UNDO: a removal's refused commit is tried this many times in all,
+# waiting the first delay and then each wait times the factor, when the
+# Client sets nothing else.
+DEFAULT_REMOVE_COMMIT_ATTEMPTS = 3
+DEFAULT_REMOVE_COMMIT_FIRST_DELAY = 2.0
+DEFAULT_REMOVE_COMMIT_FACTOR = 2.0
 
 # The wait between two reads of a commit job. A choice of the module.
 JOB_POLL_SECONDS = 2.0
@@ -240,6 +249,9 @@ class PaloAltoPanosAdapter:
         deadline_seconds: float = DEFAULT_DEADLINE_SECONDS,
         undo_share: float = DEFAULT_UNDO_SHARE,
         retry_after_seconds: int = DEFAULT_RETRY_AFTER_SECONDS,
+        remove_commit_attempts: int = DEFAULT_REMOVE_COMMIT_ATTEMPTS,
+        remove_commit_first_delay: float = DEFAULT_REMOVE_COMMIT_FIRST_DELAY,
+        remove_commit_factor: float = DEFAULT_REMOVE_COMMIT_FACTOR,
         address_allow_list: Sequence[str] = (),
         resolver: Optional[Resolver] = None,
         clock: Callable[[], float] = time.monotonic,
@@ -265,6 +277,11 @@ class PaloAltoPanosAdapter:
                 settle with `verify_status` a commit request whose fate is
                 unknown (OD-COMMIT-UNKNOWN), default 900; it is returned as
                 `retry_after_seconds` of such a result.
+            remove_commit_attempts, remove_commit_first_delay,
+                remove_commit_factor: how often a removal repeats a commit
+                that a lock refused or whose job failed, the first wait in
+                seconds and the factor of each further wait (OD-REMOVE-UNDO;
+                defaults 3, 2.0 and 2.0). Within the deadline only.
             address_allow_list: the networks (CIDR text, for example
                 "10.20.0.0/16") the address of `mgmt_url` must fall in
                 (OD-ADDR). Empty allows every address the fixed rule does
@@ -284,6 +301,15 @@ class PaloAltoPanosAdapter:
         self._undo_share = _share(undo_share, "undo_share")
         self._retry_after_seconds = _whole_seconds(
             retry_after_seconds, "retry_after_seconds"
+        )
+        self._remove_attempts = _whole_seconds(
+            remove_commit_attempts, "remove_commit_attempts"
+        )
+        self._remove_first_delay = _positive_seconds(
+            remove_commit_first_delay, "remove_commit_first_delay"
+        )
+        self._remove_factor = _positive_seconds(
+            remove_commit_factor, "remove_commit_factor"
         )
         self._wire_factory: WireFactory = wire_factory or UrllibWire
         self._allow = tuple(
@@ -757,7 +783,12 @@ class PaloAltoPanosAdapter:
                 except _Abort:
                     left.append(step.name)
                     break
-                if not verdict.ok and verdict.error_class != NOT_FOUND:
+                # "Not found" for a delete and "already exists" for the
+                # re-creation of something deleted both mean: as it was.
+                done = verdict.error_class == NOT_FOUND or (
+                    request.method == "POST" and verdict.error_class == CONFLICT
+                )
+                if not verdict.ok and not done:
                     left.append(step.name)
                     break
         call.undo.clear()
@@ -1549,17 +1580,25 @@ class PaloAltoPanosAdapter:
 
         The rule content is taken from the candidate configuration or, for
         a rule whose deletion is already staged, from the running one, so
-        that a repeated removal still finds the objects to clean up. An
-        undo is not possible for a deletion; a failed removal is finished
-        by calling the method again.
+        that a repeated removal still finds the objects to clean up.
+
+        Every delete registers its undo first (OD-REMOVE-UNDO): the entry
+        is read before it is deleted, and a rule's place is kept as the
+        name of the rule that followed it in the candidate order. A failed
+        step before the commit restores what the call deleted (A.2.8). A
+        commit that is refused (a lock) or whose job fails is repeated with
+        an incremental backoff inside the deadline; when the attempts are
+        used up, the rules are restored at their former positions and the
+        objects re-created, and the result is LOCKED or ACTIVATION_FAILED,
+        retryable. A person's lock is never taken or broken.
         """
         settings = call.settings
-        staged: List[str] = []
+        staged: List[Dict[str, Any]] = []
         views: List[RuleView] = []
         for name in names:
             entry = self._read_rule(call, name)
             if entry is not None:
-                staged.append(name)
+                staged.append(entry)
                 views.append(translate.rule_view(entry))
                 continue
             running = self._read_running(call, name)
@@ -1567,23 +1606,101 @@ class PaloAltoPanosAdapter:
                 views.append(running)
         if not views:
             return self._done(call, STATE_ABSENT, rule_id=rule_id)
-        others = [view for view in self._list_rules(call) if view.name not in names]
+        order = self._list_rules(call)
+        others = [view for view in order if view.name not in names]
         addresses = [n for view in views for n in view.sources + view.destinations]
         services = [n for view in views for n in view.services]
         prefix = settings.prefix
-        deleted: List[str] = list(staged)
-        for name in staged:
-            self._delete(call, translate.delete_rule(settings, name), in_use_ok=False)
+        deleted: List[str] = []
+        for entry in staged:
+            name = str(entry.get("@name"))
+            successor = translate.rule_after(order, name)
+            restore = translate.restore_rule(settings, entry, successor)
+            request = translate.delete_rule(settings, name)
+            if self._delete_with_undo(call, request, name, restore):
+                deleted.append(name)
         for kind, used in ((KIND_ADDRESS, addresses), (KIND_SERVICE, services)):
             for name in translate.unreferenced(used, others, prefix, kind):
-                request = translate.delete_object(settings, kind, name)
-                if self._delete(call, request, in_use_ok=True):
+                if self._delete_object_with_undo(call, kind, name):
                     deleted.append(name)
-        job = self._commit(call, deleted or list(names))
-        if job is not None:
-            self._await_job(call, job)
+        job = self._commit_removal(call, deleted or list(names))
         self._read_back_after(call, job, [], names)
         return self._done(call, STATE_ABSENT, rule_id=rule_id, activation_id=job)
+
+    def _delete_with_undo(
+        self,
+        call: _Call,
+        request: HttpRequest,
+        name: str,
+        restore: Tuple[HttpRequest, ...],
+        *,
+        in_use_ok: bool = False,
+    ) -> bool:
+        """Delete one entry and register how to restore it; True when gone.
+
+        The undo is registered when the delete succeeded, and also when its
+        fate is unknown. "Not found" deletes nothing; with `in_use_ok` an
+        object still in use stays without an error (A.4.5, cause 10).
+        """
+        verdict, _, reply = self._rest(call, request)
+        if verdict.ok:
+            call.undo.append(_Undo(name, restore))
+            return True
+        if verdict.error_class == NOT_FOUND:
+            return False
+        if in_use_ok and CAUSE_REFERENCE_COUNT in verdict.cause_codes:
+            return False
+        if reply.fate_unknown():
+            call.undo.append(_Undo(name, restore))
+        raise self._stop(verdict, f"{request.label} {name}")
+
+    def _delete_object_with_undo(self, call: _Call, kind: str, name: str) -> bool:
+        """Delete one object nothing else uses, read first so it can return."""
+        settings = call.settings
+        entry = self._read_object(call, kind, name)
+        if entry is None:
+            return False
+        restore = (translate.restore_entry(settings, _resource(kind), "POST", entry),)
+        request = translate.delete_object(settings, kind, name)
+        return self._delete_with_undo(call, request, name, restore, in_use_ok=True)
+
+    def _commit_removal(self, call: _Call, staged: Sequence[str]) -> Optional[str]:
+        """Commit a removal, repeating a refused commit (OD-REMOVE-UNDO).
+
+        A commit refused because of a lock, or whose job failed, is sent
+        again after a wait that starts at the first delay and grows by the
+        factor, as long as the attempts last and the deadline (without the
+        share kept for the undo) can cover the wait and another attempt.
+        When they are used up the last failure ends the call, retryable,
+        and the undo restores what the removal deleted.
+        """
+        delay = self._remove_first_delay
+        attempt = 1
+        while True:
+            try:
+                job = self._commit(call, staged)
+                if job is not None:
+                    self._await_job(call, job)
+                return job
+            except _Abort as stop:
+                failure = stop.failure
+                refused = failure.error_class in (LOCKED, ACTIVATION_FAILED)
+                if not refused or failure.state != STATE_FAILED:
+                    raise
+                room = call.deadline.remaining() >= delay + MIN_ATTEMPT_SECONDS
+                if attempt >= self._remove_attempts or not room:
+                    detail = (
+                        f"{failure.detail}; the commit was tried {attempt} time(s); "
+                        "the removal is taken back: rules restored at their former "
+                        "positions and objects re-created"
+                    )
+                    raise _Abort(
+                        dataclasses.replace(failure, retryable=True, detail=detail)
+                    ) from None
+                call.keep_staged = False
+                self._sleep(delay)
+                delay *= self._remove_factor
+                attempt += 1
 
     def _apply_provider(self, call: _Call, plan: translate.ProviderPlan) -> RuleResult:
         """Bring the two rules of a provider block to the planned content."""
@@ -1850,10 +1967,17 @@ def _provider_positions(
     ]
 
 
+def _resource(kind: str) -> str:
+    """Return the REST resource of an object kind."""
+    if kind == KIND_ADDRESS:
+        return translate.ADDRESS_RESOURCE
+    return assumptions.SERVICE_RESOURCE
+
+
 def _whole_seconds(value: int, name: str) -> int:
-    """Check a whole number of seconds given to the constructor."""
+    """Check a positive whole number given to the constructor."""
     if isinstance(value, bool) or not isinstance(value, int):
-        raise TypeError(f"{name} must be a whole number of seconds")
+        raise TypeError(f"{name} must be a whole number")
     if value <= 0:
         raise ValueError(f"{name} must be positive")
     return value

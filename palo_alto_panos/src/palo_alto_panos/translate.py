@@ -784,19 +784,51 @@ def replace_rule(settings: Settings, spec: RuleSpec) -> HttpRequest:
 def restore_entry(
     settings: Settings, resource: str, method: str, entry: Mapping[str, Any]
 ) -> HttpRequest:
-    """Build the request that writes an entry back exactly as it was read.
+    """Build the request that writes an entry back as it was read.
 
     Used only to undo a change of the same call (A.2.8): `PUT` puts a
-    changed rule back, `POST` re-creates something the call deleted.
+    changed rule back, `POST` re-creates something the call deleted. The
+    entry is written as read, without the attributes the firewall adds on
+    its own (an `@` attribute other than name, location and vsys, such as
+    `@uuid`; assumed to be refused or ignored on a write).
     """
     name = str(entry.get("@name", ""))
+    kept = {
+        key: value
+        for key, value in entry.items()
+        if not key.startswith("@") or key in ("@name", "@location", "@vsys")
+    }
     return HttpRequest(
         method,
         _path(settings, resource),
         _location(settings, name),
-        json_body={"entry": [dict(entry)]},
+        json_body={"entry": [kept]},
         label="undo",
     )
+
+
+def rule_after(order: Sequence[RuleView], name: str) -> Optional[str]:
+    """Return the name of the rule that follows `name` in an order, or None."""
+    names = [rule.name for rule in order]
+    if name not in names:
+        return None
+    index = names.index(name)
+    return names[index + 1] if index + 1 < len(names) else None
+
+
+def restore_rule(
+    settings: Settings, entry: Mapping[str, Any], successor: Optional[str]
+) -> Tuple[HttpRequest, ...]:
+    """Build the undo of a rule delete: re-create it, then put it back.
+
+    OD-REMOVE-UNDO: the rule returns to its former position, directly ahead
+    of the rule that followed it, or at the bottom when it was the last.
+    """
+    name = str(entry.get("@name", ""))
+    create = restore_entry(settings, RULE_RESOURCE, "POST", entry)
+    if successor is None:
+        return (create, move_rule(settings, name, "bottom"))
+    return (create, move_rule(settings, name, "before", successor))
 
 
 def move_rule(
