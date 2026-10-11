@@ -85,6 +85,9 @@ _READ_CHUNK_BYTES = 64 * 1024
 # The longest response body a DEBUG log line carries, after redaction.
 DEBUG_BODY_CHARACTERS = 4096
 
+# The label of the key request (type=keygen), whose answer is never logged.
+KEYGEN_LABEL = "keygen"
+
 # TLS 1.3 only, with no option (OD-TLS, decided by the Client on 2026-10-11).
 # PAN-OS 11.1.15 negotiates TLS 1.3 on its management interface (VERIFIED
 # 2026-10-09). A firewall that cannot negotiate it is error class TLS.
@@ -769,7 +772,11 @@ class Transport:
             debug["event"] = "http_body"
             debug["target"] = request.target()
             debug["request_body"] = request.json_body or dict(request.form or ())
-            if isinstance(outcome, WireResponse):
+            if request.label == KEYGEN_LABEL:
+                # The answer of the key request is the key itself: its body
+                # is never logged, redaction or not (security item S-N8).
+                debug["response_body"] = "(omitted: answer of the key request)"
+            elif isinstance(outcome, WireResponse):
                 # Redacted whole, then cut (A.8, security finding F4).
                 debug["response_body"] = redact_and_cut(
                     outcome.body.decode("utf-8", errors="replace"),

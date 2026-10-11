@@ -27,7 +27,7 @@ from typing import Dict, List, Optional
 
 from . import assumptions
 from .limits import MAX_ANSWER_BYTES
-from .transport import HttpRequest, Pairs
+from .transport import KEYGEN_LABEL, HttpRequest, Pairs
 from .translate import MATCH_LISTS, SCALAR_KEYS, RuleView, view_of
 
 API_PATH = "/api/"
@@ -157,7 +157,7 @@ def keygen_request(user: str, password: str) -> HttpRequest:
         API_PATH,
         query=(("type", "keygen"),),
         form=(("user", user), ("password", password)),
-        label="keygen",
+        label=KEYGEN_LABEL,
     )
 
 

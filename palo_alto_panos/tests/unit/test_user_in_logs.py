@@ -9,6 +9,7 @@ is also the commit administrator.
 
 from __future__ import annotations
 
+import json
 import logging
 
 import pytest
@@ -39,3 +40,27 @@ def test_the_user_name_reaches_no_log_line(
     leaked = [r.levelname for r in caplog.records if USER in r.getMessage()]
     assert leaked == []
     assert (result.succeeded, result.state) == (True, "enforced")
+
+
+def test_the_answer_of_the_key_request_is_never_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """S-N8: no part of the keygen answer appears at DEBUG."""
+    fw = FakeFirewall()
+    fw.passwords[USER] = PASSWORD
+    ctx = make_context(
+        vendor_options={"rest_version": "v11.1"},
+        credentials={"kind": "user_password", "username": USER, "password": PASSWORD},
+    )
+    with caplog.at_level(logging.DEBUG, logger=LOGGER_NAME):
+        result = adapter_with(fw).authenticate(ctx)
+    assert result.verified is True
+    bodies = [
+        json.loads(r.getMessage())
+        for r in caplog.records
+        if '"http_body"' in r.getMessage()
+    ]
+    assert bodies
+    for body in bodies:
+        assert body["response_body"] == "(omitted: answer of the key request)"
+    assert not [r for r in caplog.records if "<result>" in r.getMessage()]
