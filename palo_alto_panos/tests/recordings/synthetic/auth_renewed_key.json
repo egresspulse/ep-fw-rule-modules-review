@@ -7,7 +7,7 @@
       "V1.7"
     ],
     "scenario": "user and password: the key is refused, renewed once, then accepted",
-    "origin": "Written by hand from the vendor's published examples and from the assumptions of the module. No firewall sent or received any part of this file. Secrets are replaced by the fixed marker."
+    "origin": "Recorded from tests/fakefw.py, a model of a PAN-OS firewall built from the vendor's published examples, the device facts of 2026-10-09 and the assumptions of the module. No firewall sent or received any part of this file. Secrets are replaced by the fixed marker. Written by tests/synthetic.py; do not edit by hand."
   },
   "exchanges": [
     {
@@ -36,7 +36,7 @@
       },
       "response": {
         "status": 200,
-        "text": "<response status=\"success\"><result><key>***REDACTED***</key></result></response>"
+        "text": "<response status='success'><result><key>***REDACTED***</key></result></response>"
       }
     },
     {
@@ -92,7 +92,7 @@
       },
       "response": {
         "status": 200,
-        "text": "<response status=\"success\"><result><key>***REDACTED***</key></result></response>"
+        "text": "<response status='success'><result><key>***REDACTED***</key></result></response>"
       }
     },
     {
@@ -119,7 +119,7 @@
       },
       "response": {
         "status": 200,
-        "text": "<response status=\"success\" code=\"19\"><result><entry name=\"EP-10-0-1-10-t1-a1b2c3d4\"><to><member>any</member></to><from><member>any</member></from><source><member>EP-src-10-0-1-10</member></source><destination><member>EP-dst-blocked-a-lab-example</member></destination><service><member>EP-svc-tcp-443</member></service><application><member>any</member></application><action>drop</action><log-end>yes</log-end><description>ticket=1234</description></entry></result></response>"
+        "text": "<response status=\"success\"><result total-count=\"1\" count=\"1\"><entry name=\"EP-10-0-1-10-t1-a1b2c3d4\"><from><member>any</member></from><to><member>any</member></to><source><member>EP-src-10-0-1-10</member></source><destination><member>EP-dst-blocked-a-lab-example</member></destination><source-user><member>any</member></source-user><category><member>any</member></category><application><member>any</member></application><service><member>EP-svc-tcp-443</member></service><source-hip><member>any</member></source-hip><destination-hip><member>any</member></destination-hip><action>drop</action><log-end>yes</log-end><description>ticket=1234</description></entry></result></response>"
       }
     }
   ]

@@ -109,7 +109,7 @@ def test_health_check_is_two_read_only_requests() -> None:
     wire.assert_finished()
     assert result.succeeded is True
     assert (result.model, result.serial) == ("PA-VM", "000000000000001")
-    assert result.software_version == "11.1.4"
+    assert result.software_version == "11.1.15"
     assert result.software_supported is True
     assert writes_of(wire) == []
 
@@ -433,6 +433,7 @@ def test_remove_provider_block_deletes_both_rules_and_their_objects() -> None:
         "EP-provider-a-pass",
         "EP-provider-a-deny",
         "EP-src-10-0-1-20",
+        "EP-src-10-0-1-21",
         DST_OBJECT,
         SVC_OBJECT,
     ]
