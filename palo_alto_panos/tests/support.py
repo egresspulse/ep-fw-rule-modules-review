@@ -19,6 +19,27 @@ from palo_alto_panos import Context, PaloAltoPanosAdapter
 from palo_alto_panos.transport import WireFailure, WireOutcome, WireResponse
 
 RECORDINGS = Path(__file__).parent / "recordings" / "synthetic"
+
+# Security item R2-S-F10: the adapter turns every exception of a call into
+# VENDOR_ERROR, an AssertionError of a test double included. So a double
+# that refuses a request records the refusal here as well; the autouse
+# fixture of tests/conftest.py fails a test that left one behind.
+REFUSALS: List[str] = []
+
+
+def refuse(message: str) -> AssertionError:
+    """Record a refusal of a test double and return the error to raise."""
+    REFUSALS.append(message)
+    return AssertionError(message)
+
+
+def take_refusals() -> List[str]:
+    """Return the refusals recorded so far and forget them."""
+    taken = list(REFUSALS)
+    REFUSALS.clear()
+    return taken
+
+
 MARKER = "***REDACTED***"
 
 BASE_URL = "https://fw.lab.example"
@@ -183,7 +204,7 @@ class ScriptedWire:
             # A real wire never takes longer than its timeout (OD-DEADLINE).
             self._clock.now += min(self._cost, max(timeout, 0.0))
         if not self.steps:
-            raise AssertionError(f"unexpected request: {method} {url}")
+            raise refuse(f"unexpected request: {method} {url}")
         step = self.steps[0] if self._repeat_last and len(self.steps) == 1 else None
         if step is None:
             step = self.steps.pop(0)
@@ -263,7 +284,23 @@ class ReplayWire:
         body: Optional[bytes],
         timeout: float,
     ) -> WireOutcome:
-        """Compare the request with the recording and return its answer."""
+        """Compare the request with the recording and return its answer.
+
+        A difference is recorded as a refusal (R2-S-F10) and raised.
+        """
+        try:
+            return self._compare(url, method, headers, body)
+        except AssertionError as error:
+            raise refuse(str(error)) from None
+
+    def _compare(
+        self,
+        url: str,
+        method: str,
+        headers: Dict[str, str],
+        body: Optional[bytes],
+    ) -> WireOutcome:
+        """Check one request against the recording; return its answer."""
         self.sent.append((method, url, dict(headers), body))
         where = f"request {self.position + 1}"
         assert self.position < len(self.exchanges), f"{where}: not in the recording"

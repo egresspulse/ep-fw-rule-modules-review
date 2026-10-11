@@ -133,7 +133,8 @@ def _run(context_kind: str, answer: object, caplog: pytest.LogCaptureFixture) ->
             "</result></response>"
         )
         steps = [key_answer, answer]
-    wire = ScriptedWire(steps)
+    # The echo answers every retry of the request as well (a 5xx is retried).
+    wire = ScriptedWire(steps, repeat_last=True)
     caplog.clear()
     with caplog.at_level(logging.DEBUG, logger=LOGGER_NAME):
         try:

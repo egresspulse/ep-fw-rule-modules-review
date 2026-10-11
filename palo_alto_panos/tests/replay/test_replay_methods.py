@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional, Tuple
 
-import pytest
 import support
 from support import (
     DST_OBJECT,
@@ -53,7 +52,7 @@ def test_capabilities_sends_nothing() -> None:
 
     def no_wire(ca_pem: str, address: str) -> ReplayWire:
         """Fail the test: no wire may be built."""
-        raise AssertionError("capabilities must not build a transport")
+        raise support.refuse("capabilities must not build a transport")
 
     caps = PaloAltoPanosAdapter(no_wire).capabilities()
     assert caps.vendor == "palo_alto_panos"
@@ -503,8 +502,10 @@ def test_close_sends_nothing_and_drops_the_held_key() -> None:
     assert len(first.sent) == 1
     again = ReplayWire("authenticate.json", api_key=None)
     wire.inner = again
-    with pytest.raises(AssertionError, match="request 2: not in the recording"):
-        adapter.health_check(password_context())
+    # R2-S-F10: the refusal of the recording is VENDOR_ERROR and recorded.
+    refused = adapter.health_check(password_context())
+    assert refused.error_class == "VENDOR_ERROR"
+    assert support.take_refusals() == ["request 2: not in the recording"]
     method, url, _, _ = again.sent[0]
     assert (method, url.split("?")[0]) == ("POST", support.BASE_URL + "/api/")
     assert again.position == 1

@@ -17,6 +17,7 @@ from typing import Any, Iterator, List, Sequence
 
 import pytest
 from loopback import SlowTlsServer, scratch_folder
+import support
 from support import (
     ScriptedWire,
     make_context,
@@ -188,7 +189,7 @@ def test_wire_connects_to_the_given_address_and_checks_the_host_name(
 
     def no_lookup(*args: Any, **kwargs: Any) -> Any:
         """Fail the test: no lookup may happen."""
-        raise AssertionError("the wire must not resolve the host again")
+        raise support.refuse("the wire must not resolve the host again")
 
     server = SlowTlsServer(folder, _ok)
     monkeypatch.setattr(transport.socket, "getaddrinfo", no_lookup)

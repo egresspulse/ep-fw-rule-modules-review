@@ -873,10 +873,6 @@ class PaloAltoPanosAdapter:
             result = self._failed(call, _Failure(VALIDATION, False, refused.detail))
         except _Abort as stop:
             result = self._failed(call, stop.failure)
-        except AssertionError:
-            # The module holds no assert statement; this lets a test double
-            # that refuses an unexpected request fail its test loudly.
-            raise
         except Exception as error:
             # A.7: no vendor answer may make a method raise. Whatever escaped
             # the steps above is an answer the module could not read: it is

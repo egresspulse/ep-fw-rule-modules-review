@@ -20,6 +20,7 @@ from email.message import Message
 from typing import Any, List, Optional
 
 import pytest
+import support
 from support import (
     BASE_URL,
     LOADABLE_CA_PEM,
@@ -90,7 +91,7 @@ def test_retry_after_is_honoured_over_the_backoff() -> None:
 
     def never(low: float, high: float) -> float:
         """Fail the test: no wait may happen."""
-        raise AssertionError("jitter must not be drawn")
+        raise support.refuse("jitter must not be drawn")
 
     assert retry_delay(1, 3.0, never) == 3.0
     assert retry_delay(2, 0.0, never) == 0.0

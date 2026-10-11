@@ -12,7 +12,13 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, List
 
 import pytest
-from support import block_payload, make_context, password_context, provider_payload
+from support import (
+    block_payload,
+    make_context,
+    password_context,
+    provider_payload,
+    refuse,
+)
 
 from palo_alto_panos import PaloAltoPanosAdapter, translate
 from palo_alto_panos.translate import ValidationFailure
@@ -22,12 +28,12 @@ HOSTS = ["fw..lab.example", "a" * 64 + ".lab.example"]
 
 def _refuse_lookup(host: str, port: int, seconds_left: float) -> List[str]:
     """A resolver that fails the test when it is called."""
-    raise AssertionError(f"lookup of {host!r} was not expected")
+    raise refuse(f"lookup of {host!r} was not expected")
 
 
 def _refuse_wire(ca_pem: str, address: str) -> Any:
     """A wire factory that fails the test when it is called."""
-    raise AssertionError("no wire may be built")
+    raise refuse("no wire may be built")
 
 
 def _calls(url: str) -> Dict[str, Callable[[PaloAltoPanosAdapter], Any]]:
