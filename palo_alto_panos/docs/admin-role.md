@@ -29,7 +29,7 @@ REST API tab (item names VERIFIED, V1.8; each item takes enable, read-only or di
 | `policies/security-rules` | enable | Read, list, create, replace, move, delete security rules |
 | every other item (90 in all) | disable | Not used. NAT rules, zones and tags answered HTTP 403 under this role (VERIFIED) |
 
-Web interface tab: everything `disable`.
+Web interface tab: everything `disable`. In particular `commit` > `commit-for-other-admins` must stay `disable` (it is in the lab role, lab-config.sanitized.xml): the module's partial commit names `commit_admin`, and with this item disabled the key cannot commit another person's changes even if the V1.21 proof were fooled (security item S-N2).
 
 ## What this role can read: everything
 

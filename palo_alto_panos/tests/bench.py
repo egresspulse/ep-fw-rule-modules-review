@@ -654,11 +654,20 @@ class Client:
                 for entry in answer.root.findall("./result/admins/entry")
             }
         )
+        sessions = [
+            {
+                "admin": (entry.findtext("admin") or "").strip(),
+                "type": entry.findtext(assumptions.ADMIN_PROOF_SESSION_TYPE_TAG),
+                "fields": sorted({child.tag for child in entry}),
+            }
+            for entry in answer.root.findall("./result/admins/entry")
+        ]
         return {
             "command": cmd,
             "status": answer.status,
             "message": answer.text[:200],
             "admins_listed": listed,
+            "sessions": sessions,
             "proof_holds": {
                 admin: assumptions.admin_proof_holds(answer.root, admin)
                 for admin in admins

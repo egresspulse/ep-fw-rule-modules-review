@@ -390,7 +390,22 @@ REST_LIST_IN_RULEBASE_ORDER = True
 # password needs no such read: the key the module obtained with them is that
 # user's key. Whether PAN-OS runs a partial commit that names another
 # administrator than the one signed in is the other half of V1.21.
+#
+# Security item S-N2: the command lists every administrator with a session,
+# people in the web interface included, so a name alone proves nothing: a
+# context naming a person who is signed in would pass, and the partial
+# commit would name that person. The proof therefore holds only when the
+# answer lists `commit_admin` and every session it lists for that name is an
+# API session; an entry for that name whose session type is missing or
+# other fails the proof (fail closed, VALIDATION naming V1.21).
+# NOT VERIFIED (assumed): each entry carries a `type` child, and an API
+# session reads "API". The role must keep the web item
+# commit/commit-for-other-admins disabled (the lab role has it disabled,
+# lab-config.sanitized.xml), so the key cannot commit another person's
+# changes even if the proof were wrong.
 ADMIN_PROOF_CMD = "<show><admins></admins></show>"
+ADMIN_PROOF_SESSION_TYPE_TAG = "type"
+ADMIN_PROOF_API_SESSION = "api"
 
 
 def admin_proof_query() -> Tuple[Tuple[str, str], ...]:
@@ -402,14 +417,18 @@ def admin_proof_holds(root: Any, admin: str) -> bool:
     """Tell whether an answer of the candidate read proves the key's owner.
 
     `root` is the parsed `response` element. Assumed shape: entries under
-    `result/admins`, each with an `admin` child holding the account name.
+    `result/admins`, each with an `admin` child holding the account name
+    and a `type` child holding the session type. The proof holds when at
+    least one entry names `admin` and every entry that names it is an API
+    session (security item S-N2); a missing type fails it.
     """
-    names = []
+    sessions = []
     for entry in root.findall("./result/admins/entry"):
         name = entry.findtext("admin")
-        if name is not None:
-            names.append(name.strip())
-    return admin in names
+        if name is not None and name.strip() == admin:
+            kind = entry.findtext(ADMIN_PROOF_SESSION_TYPE_TAG)
+            sessions.append((kind or "").strip().lower())
+    return bool(sessions) and all(kind == ADMIN_PROOF_API_SESSION for kind in sessions)
 
 
 # ---------------------------------------------------------------------------

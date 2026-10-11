@@ -115,3 +115,68 @@ def test_read_only_methods_need_no_proof() -> None:
     adapter.health_check(make_context())
     adapter.apply_block_rule(make_context(), block_payload(activate=False))
     assert _proofs(fw) == 0
+
+
+def _admins_answer(entries: str) -> object:
+    """Return a `show admins` answer with the given entries."""
+    return xml_answer(
+        "<response status='success'><result><admins>"
+        f"{entries}</admins></result></response>"
+    )
+
+
+def test_a_person_signed_in_on_the_web_is_not_proved_to_own_the_key() -> None:
+    """S-N2: naming a signed-in person must fail closed, nothing committed.
+
+    The key belongs to ADMIN (an API session); the context names admin2, who
+    is signed in to the web interface. The pilot's proof accepted any name
+    the list held, and the partial commit then named admin2.
+    """
+    fw = FakeFirewall()
+    fw.fail(
+        lambda r: r.is_xml("op", PROOF),
+        _admins_answer(
+            f"<entry><admin>{ADMIN}</admin><type>API</type></entry>"
+            "<entry><admin>admin2</admin><from>10.0.0.9</from><type>Web</type>"
+            "</entry>"
+        ),
+    )
+    options = {"rest_version": "v11.1", "commit_admin": "admin2"}
+    adapter = adapter_with(fw, proven=False)
+    result = adapter.apply_block_rule(
+        make_context(vendor_options=options), block_payload()
+    )
+    assert (result.succeeded, result.error_class) == (False, "VALIDATION")
+    assert "V1.21" in (result.error_detail or "")
+    assert fw.commits() == [] and fw.writes() == []
+
+
+def test_an_entry_without_a_session_type_fails_the_proof() -> None:
+    """S-N2: an answer that does not say the session type proves nothing."""
+    fw = FakeFirewall()
+    fw.fail(
+        lambda r: r.is_xml("op", PROOF),
+        _admins_answer(f"<entry><admin>{ADMIN}</admin></entry>"),
+    )
+    result = adapter_with(fw, proven=False).apply_block_rule(
+        make_context(), block_payload()
+    )
+    assert (result.succeeded, result.error_class) == (False, "VALIDATION")
+    assert "V1.21" in (result.error_detail or "")
+    assert fw.commits() == [] and fw.writes() == []
+
+
+def test_an_api_session_of_the_named_administrator_proves_it() -> None:
+    """S-N2: the proof still holds for the key's own API session."""
+    fw = FakeFirewall()
+    fw.fail(
+        lambda r: r.is_xml("op", PROOF),
+        _admins_answer(
+            f"<entry><admin>{ADMIN}</admin><type>API</type></entry>"
+            "<entry><admin>admin2</admin><type>Web</type></entry>"
+        ),
+    )
+    result = adapter_with(fw, proven=False).apply_block_rule(
+        make_context(), block_payload()
+    )
+    assert (result.succeeded, result.state) == (True, "enforced")
