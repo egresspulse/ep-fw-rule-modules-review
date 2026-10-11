@@ -304,9 +304,13 @@ def classify_xml(
     """
     if xml_status == "success" and 200 <= http_status < 300:
         return Verdict(ok=True, vendor_code=xml_code)
-    detail = text or f"XML API answer with status {xml_status!r}"
     if at_keygen:
-        return _failed(AUTH_FAILED, http_status, xml_code, detail)
+        # Security item R2-S-F5: an answer to the key request may carry the
+        # key in any shape, also one the guard or the redaction misses; its
+        # text never reaches a detail, only the HTTP status does.
+        detail = f"the key request was not answered with a key (HTTP {http_status})"
+        return _failed(AUTH_FAILED, http_status, None, detail)
+    detail = text or f"XML API answer with status {xml_status!r}"
     code = _as_int(xml_code)
     if code in (16, 22):
         return _failed(AUTH_FAILED, http_status, xml_code, detail, stale_key=True)
