@@ -1,6 +1,6 @@
 # Statement of work, version 2: change log
 
-Version 2 is `SOW-firewall-rule-integration-modules-v2-DRAFT.md` (2026-10-10). Version 1 is `SOW-firewall-rule-integration-modules-DRAFT.md` (2026-10-09). Only Part A and Part 1 changed. Parts 2, 3 and 4 are the text of version 1, unchanged.
+Version 2 is `sow/statement-of-work-v2-DRAFT-common-contract-and-palo-alto.md` (2026-10-10). Version 1 is `sow/statement-of-work-common-contract-and-palo-alto.md` (2026-10-09). Only Part A and Part 1 changed. Parts 2, 3 and 4 are in neither file of this repository and are not changed by version 2.
 
 Row counts per source series (counted from the table below):
 
@@ -9,8 +9,8 @@ Row counts per source series (counted from the table below):
 | Builder findings on the statement of work | F1 to F42 | 42 |
 | Builder findings on the build instructions | B1, B2 | 2 |
 | Conformance findings | 1 to 21 | 21 |
-| Security items | F1 to F5, NV1 to NV3, N1 to N7, R4 | 16 |
-| Items the verification added | M1 to M5 | 5 |
+| Security items | F1 to F5, NV1 to NV3, N1 to N7 (source not in this repository), R4 | 16 |
+| Items the verification added (from the owner's verification, not recorded in this repository; reproducible on the pilot code) | M1 to M5 | 5 |
 | Client decisions | D1 to D4 | 4 |
 | Total | | 90 |
 
@@ -27,14 +27,14 @@ Totals by disposition: CHANGED 56 (one of them, conformance 2, also carries an o
 | Builder F3 | Clean failure needs requests after the budget that bounded calls forbids | OPEN DECISION OD-UNDO-BUDGET | A.2.8 |
 | Builder F4 | The error table reads cause code 7 of another module as "not found" | OPEN DECISION OD-ERRTABLE | 1.5, below the error table |
 | Builder F5 | The number 10 means two things at two levels of an error body | OPEN DECISION OD-ERRTABLE | 1.5, below the error table |
-| Builder F6 | The XML API answers 403 for an invalid key and for a missing privilege alike | CHANGED: the measured text of the role refusal is `PERMISSION_DENIED`; the key answer is a new verification item; an unknown 403 is `VENDOR_ERROR` | 1.5 (first point below the table), 1.6 (V1.12) |
+| Builder F6 | The XML API answers 403 for an invalid key and for a missing privilege alike | CHANGED: the measured role refusal (HTTP 403, "not authorized for user role") is classed `PERMISSION_DENIED`; the key answer is a new verification item; an unknown 403 is `VENDOR_ERROR` | 1.5 (first point below the table), 1.6 (V1.12) |
 | Builder F7 | The sample payload of A.6 uses names with dots that 1.4 refuses | CHANGED: a note under the sample; a dot is `VALIDATION` until V1.10 is answered | A.6, 1.4 |
 | Builder F8 | "A page of one" and "paginates" rest on a paging parameter the vendor does not document | CHANGED: "a page of one" removed; a list is complete when the count equals the stated total; paging is a verification item | 1.2 (`health_check`, `list_managed_rules`), 1.6 (V1.14) |
 | Builder F9 | The sample counts three reads and omits the create of the service object | CHANGED: four reads; the place of the service create is stated | 1.4 |
 | Builder F10 | "All in standard support" omits 12.2 while the tests ask for "the newest 12.x" | CHANGED: the three supported releases stay; 12.2 is named as not supported; the tests run on the newest 12.1 | 1.1, 1.6 |
 | Builder F11 | The fact sheet's derived role omits service objects, which the statement of work has | CHANGED: the three REST item names are stated as verified | 1.6; fact sheet version 2, item 8 |
 | Builder F12 | The default commit administrator cannot be learned from an API key | OPEN DECISION OD-COMMIT-ADMIN | 1.2 |
-| Builder F13 | `AuthResult`, `HealthResult`, `Capabilities` and `ManagedRule` are never defined | CHANGED: defined field by field | A.4.11 |
+| Builder F13 | `AuthResult`, `HealthResult`, `Capabilities` and `ManagedRule` are never defined | CHANGED: defined field by field; the pilot's `credential_kinds`, `placement_modes`, `drop_ends_established_sessions`, `credential_kind` and `software_supported` are not part of the common contract, and `fqdn_max_resolved_addresses` is a PAN-OS addition (1.5) | A.4.11 |
 | Builder F14 | `verify_status` must return source, destination and action and the result has no field for them | CHANGED: the result gains `observed` | A.7, A.4.6 |
 | Builder F15 | Methods without a payload have no `request_id` | CHANGED: the context gains an optional `request_id` | A.5 |
 | Builder F16 | `remove_provider_block` needs two rule names and gets one identifier | OPEN DECISION OD-PROVIDER-ID | A.4, below the method table |
@@ -43,7 +43,7 @@ Totals by disposition: CHANGED 56 (one of them, conformance 2, also carries an o
 | Builder F19 | "Budget spent first: state activating" does not say whether the call succeeded | CHANGED: `succeeded: false`, `TIMEOUT`, `retryable: true`, state `activating` | 1.3 |
 | Builder F20 | "Deletes what it staged" is written for a create; a failed removal leaves deletions staged | OPEN DECISION OD-REMOVE-UNDO | 1.5 (Locks) |
 | Builder F21 | Nothing says what happens to exempt-source objects a changed list drops, or to the pass rule of an empty list | CHANGED: both are deleted | A.4.7 |
-| Builder F22 | The format of the lifetime note in the comment is not given | NO CHANGE: classed as a matter of wording in the pilot results, section 5 | - |
+| Builder F22 | The format of the lifetime note in the comment is not given | NO CHANGE: classed as a matter of wording (no source document for that class is in this repository) | - |
 | Builder F23 | The field names of `user_password` and `token` credentials are not given | CHANGED: named; `token` is `VALIDATION` on PAN-OS | A.5, 1.3 |
 | Builder F24 | Unknown fields of a payload: accepted or refused | CHANGED: refused with `VALIDATION` | A.6 |
 | Builder F25 | Nobody had confirmed that the device speaks TLS 1.3; the pilot build added an option for 1.2 | OPEN DECISION OD-TLS; the device fact is recorded | A.2.12; 1.6 (V1.20) |
@@ -52,16 +52,16 @@ Totals by disposition: CHANGED 56 (one of them, conformance 2, also carries an o
 | Builder F28 | An object may also be used by a rule or group outside the managed prefix | CHANGED: such an object stays; a refused delete of an object in use is not a failure | A.4.5, 1.2 (`remove_block_rule`), 1.6 (P5) |
 | Builder F29 | "Every rule on the firewall": the REST API serves the candidate configuration | CHANGED: the vendor part states which configuration the list reads | A.4.8, 1.2 (`list_managed_rules`) |
 | Builder F30 | A missing zone is `NOT_FOUND` in A.7 and `VALIDATION` by the vendor's published answer | CHANGED: a verification item and a rule not to guess; the table itself is unchanged | 1.5 (second point below the table), 1.6 (V1.13) |
-| Builder F31 | No verification item covers paging, a disabled rule, an empty read, an empty list, an idle move, the job list | CHANGED: new items | 1.6 (V1.14 to V1.18) |
+| Builder F31 | No verification item covers paging, a disabled rule, an empty read, an empty list, an idle move, the job list | CHANGED: new items | 1.6 (V1.14 to V1.18); V1.19 has no source finding and is derived from decision D3 |
 | Builder F32 | A rule that is only staged returns success when the call repeats with `activate: true` | CHANGED (decision D4) | A.2.5, A.6 (`activate`), 1.2 (step 5), 1.6 (P2) |
 | Builder F33 | "Already present" compares source, destination and action only | CHANGED (decision D3) | A.2.14, 1.2 (Match on PAN-OS) |
 | Builder F34 | A disabled rule in the running configuration fits no state | CHANGED (decision D3): `CONFLICT` with `observed` | A.4.6 |
 | Builder F35 | "And" or "or" in the rows of the error table; rows overlap | OPEN DECISION OD-ERRTABLE | 1.5, below the error table |
 | Builder F36 | The host mask is stated for the source only | CHANGED: also for an `ip` destination; a `cidr` as given; values compared by meaning | A.6, 1.2 (object model), 1.4 |
-| Builder F37 | The fixed description text of the sample objects is not in the mapping table | NO CHANGE: classed as a matter of wording in the pilot results, section 5 | - |
-| Builder F38 | A log line that closes a call has no HTTP request to report | NO CHANGE: classed as a matter of wording in the pilot results, section 5 | - |
+| Builder F37 | The fixed description text of the sample objects is not in the mapping table | NO CHANGE: classed as a matter of wording (no source document for that class is in this repository) | - |
+| Builder F38 | A log line that closes a call has no HTTP request to report | NO CHANGE: classed as a matter of wording (no source document for that class is in this repository) | - |
 | Builder F39 | With an API key `authenticate` has nothing to obtain | CHANGED: no request, `verified: false` | A.4.2, A.4.11, 1.2 (`authenticate`) |
-| Builder F40 | `PYTHON.md` holds a non-ASCII character and a typing error and names `isort` | NO CHANGE: `PYTHON.md` is an attachment that this revision does not touch; the Client corrects it; the gates of A.3 are unchanged | - |
+| Builder F40 | `PYTHON.md` is said to hold a non-ASCII character (the file in this repository is ASCII only), holds a typing error and names `isort` | NO CHANGE: `PYTHON.md` is an attachment that this revision does not touch; the Client corrects it; the tools of the A.3 gates are unchanged and `isort` is not one of them | - |
 | Builder F41 | Test-only dependencies were not declared or pinned | CHANGED: declared, with pinned versions, in a requirements file | A.3 |
 | Builder F42 | The vendor's curl examples in the fact sheet have unbalanced quotes | NO CHANGE to the quoted examples, which stay as extracted; request forms that worked on the device are added | Fact sheet version 2, "Measured on the lab device" |
 | Builder B1 | The scanner gate scanned no file because the folder was untracked | BUILD INSTRUCTION, not contract | - |
@@ -72,7 +72,7 @@ Totals by disposition: CHANGED 56 (one of them, conformance 2, also carries an o
 | Conformance 4 | A call outlasts its deadline | OPEN DECISION OD-DEADLINE | A.2.11 |
 | Conformance 5 | A failed removal leaves its deletions staged | OPEN DECISION OD-REMOVE-UNDO | 1.5 (Locks) |
 | Conformance 6 | The read-back needs an XML API privilege the role lacks | CHANGED (decision D1 and its lab result) | 1.3, 1.6 (V1.4) |
-| Conformance 7 | The flake8 gate fails on test lines outside the Client's own repository | CHANGED: the gates cover the test code; the delivery carries the tool configuration | A.3 |
+| Conformance 7 | The flake8 gate fails on 18 lines of the test code (16 E501, 2 E203); the source code passes | CHANGED: the gates cover the test code; the delivery carries the tool configuration | A.3 |
 | Conformance 8 | The P13 test compares name sets only | CHANGED: the comparison covers the whole content | A.9.4, 1.6 (P13) |
 | Conformance 9 | The P8 test looks for staged objects in the running configuration | CHANGED: proved in the candidate configuration | 1.6 (P8, P4) |
 | Conformance 10 | The P10, P11 and P12 tests check less than their criteria | CHANGED: third source probed before the change; one key request shown; time measured; one class only | 1.6 (P10, P11, P12) |
@@ -87,29 +87,29 @@ Totals by disposition: CHANGED 56 (one of them, conformance 2, also carries an o
 | Conformance 19 | The position of an existing pass rule is never checked | CHANGED (decision D3) | A.4.7, A.2.14, 1.2 (`apply_provider_block`) |
 | Conformance 20 | The teardown of the integration tests removes every managed rule on the lab firewall | CHANGED: the tests remove only what the same run created | A.9.2 |
 | Conformance 21 | Small deviations from the forms of `PYTHON.md`; two keys beyond the tables | NO CHANGE: the forms are already ruled by A.3; the key `request_id` is handled under builder F15 and the key for the TLS floor under OD-TLS | - |
-| Security F1 | A slow answer holds a call far past its deadline (rated high) | OPEN DECISION OD-DEADLINE | A.2.11 |
+| Security F1 | A slow answer holds a call far past its deadline (rated medium) | OPEN DECISION OD-DEADLINE | A.2.11 |
 | Security F2 | An option of the context lowers the TLS floor to 1.2 | OPEN DECISION OD-TLS | A.2.12 |
 | Security F3 | Numeric edge values of the input raise out of public methods | CHANGED: the one allowed exception is named; every other bad value is `VALIDATION` | A.7 |
 | Security F4 | A key echoed in an answer survives redaction in part | CHANGED: the redaction test must cover a cut text and the escaped forms | A.8 |
 | Security F5 | An answer costs many times its size in memory | OPEN DECISION OD-SIZE | A.2.13 |
 | Security NV1 | `mgmt_url` may name any address, loopback included | OPEN DECISION OD-ADDR | A.2.13 |
 | Security NV2 | `commit_admin` may name another administrator | OPEN DECISION OD-COMMIT-ADMIN; the device side is a verification item | 1.2, 1.6 (V1.21) |
-| Security NV3 | The read-back may need a broad privilege | CHANGED (decision D1 and its lab result): it does not | 1.3, 1.6 (V1.4) |
-| Security R4 | The statement "a document type declaration cannot reach the parser" was refuted | OPEN DECISION OD-XML | 1.5 (XML answers) |
-| Security N1 | An answer in UTF-16 without a byte-order mark passes the check and its entities are expanded | OPEN DECISION OD-XML | 1.5 (XML answers) |
-| Security N2 | An answer with a very long integer raises out of every method and skips the undo | CHANGED: an unreadable answer is `VENDOR_ERROR`, returned after the undo steps | A.7 |
-| Security N3 | An API key with a line break at its end ends in an exception that prints the key | CHANGED: `VALIDATION` by A.7; the redaction test covers that form and exception texts | A.7, A.8 |
-| Security N4 | A host name that cannot be encoded raises out of every network method | CHANGED: `VALIDATION` by A.7 | A.7 |
-| Security N5 | Text from the answer is returned with no length limit | OPEN DECISION OD-SIZE | A.2.13 |
-| Security N6 | A key inside an XML element with an attribute is not redacted in a debug line | CHANGED: the redaction test covers that form | A.8 |
-| Security N7 | "Already present" compares less than the rule blocks with | CHANGED (decision D3) | A.2.14, 1.2 (Match on PAN-OS) |
-| M1 | The commit succeeds, the read-back is refused, and the call reports failure with the block in force | CHANGED (decision D2): state `in_force_unproven`; `health_check` sends the same read | A.2.6, A.7, A.4.3, 1.5 (Read-back failure), 1.6 (P14) |
-| M2 | A rule narrowed to one zone and one application reads as enforced | CHANGED (decision D3) | A.2.14, 1.2 (Match on PAN-OS), 1.6 (P3) |
-| M3 | A rule moved below an allow rule reads as enforced | CHANGED (decision D3) | A.2.14, 1.2 (Match on PAN-OS), 1.6 (P3) |
-| M4 | Any answer with no entry reads as "not in force", so a wrong path would confirm every removal | CHANGED: absence is proved by the read of the parent node | A.4.6, 1.3 (Proof of absence), 1.6 (P5) |
-| M5 | A failed batch commit leaves the batch staged | OPEN DECISION OD-BATCH | A.4, below the method table; 1.5 (Commit failure) |
+| Security NV3 | The read-back may need a broad privilege | CHANGED (decision D1 and its lab result): it does not need the `config` privilege; the narrow role still reads the whole running configuration, password hashes included, as 1.7 states | 1.3, 1.6 (V1.4), 1.7 |
+| Security R4 | A rejected candidate: the review found that a document type declaration cannot reach the parser (the guard held for the cases it tried); the next row is a case outside them | OPEN DECISION OD-XML | 1.5 (XML answers) |
+| Security N1 (source not in this repository) | An answer in UTF-16 without a byte-order mark passes the check and its entities are expanded | OPEN DECISION OD-XML | 1.5 (XML answers) |
+| Security N2 (source not in this repository) | An answer with a very long integer raises out of every method and skips the undo | CHANGED: an unreadable answer is `VENDOR_ERROR`, returned after the undo steps | A.7 |
+| Security N3 (source not in this repository) | An API key with a line break at its end ends in an exception that prints the key | CHANGED: `VALIDATION` by A.7; the redaction test covers that form and exception texts | A.7, A.8 |
+| Security N4 (source not in this repository) | A host name that cannot be encoded raises out of every network method | CHANGED: `VALIDATION` by A.7 | A.7 |
+| Security N5 (source not in this repository) | Text from the answer is returned with no length limit | OPEN DECISION OD-SIZE | A.2.13 |
+| Security N6 (source not in this repository) | A key inside an XML element with an attribute is not redacted in a debug line | CHANGED: the redaction test covers that form | A.8 |
+| Security N7 (source not in this repository) | "Already present" compares less than the rule blocks with | CHANGED (decision D3) | A.2.14, 1.2 (Match on PAN-OS) |
+| M1 (from the owner's verification, not recorded in this repository; reproducible on the pilot code) | The commit succeeds, the read-back is refused, and the call reports failure with the block in force | CHANGED (decision D2): state `in_force_unproven`; `health_check` sends the same read | A.2.6, A.7, A.4.3, 1.5 (Read-back failure), 1.6 (P14) |
+| M2 (from the owner's verification, not recorded in this repository; reproducible on the pilot code) | A rule narrowed to one zone and one application reads as enforced | CHANGED (decision D3) | A.2.14, 1.2 (Match on PAN-OS), 1.6 (P3) |
+| M3 (from the owner's verification, not recorded in this repository; reproducible on the pilot code) | A rule moved below an allow rule reads as enforced | CHANGED (decision D3) | A.2.14, 1.2 (Match on PAN-OS), 1.6 (P3) |
+| M4 (from the owner's verification, not recorded in this repository; reproducible on the pilot code) | Any answer with no entry reads as "not in force", so a wrong path would confirm every removal | CHANGED: absence is proved by the read of the parent node | A.4.6, 1.3 (Proof of absence), 1.6 (P5) |
+| M5 (from the owner's verification, not recorded in this repository; reproducible on the pilot code) | A failed batch commit leaves the batch staged | OPEN DECISION OD-BATCH | A.4, below the method table; 1.5 (Commit failure) |
 | D1 | Lab first, then decide: the read-back privilege of the PAN-OS role | CHANGED with the lab result: operational command with an xpath; role stays at Commit and Operational Requests; what the role can read is stated | 1.2, 1.3, 1.6 (role, V1.4, V1.8), 1.7 |
-| D2 | Report "in force, unproven" | CHANGED: state `in_force_unproven` | A.2.6, A.7, A.4.3, activation table of A.4, 1.5, 1.6 (P14) |
+| D2 | Report "in force, unproven" | CHANGED: state `in_force_unproven`; its use after a removal (A.7, 1.5) is a drafting proposal beyond D2 | A.2.6, A.7, A.4.3, activation table of A.4, 1.5, 1.6 (P14) |
 | D3 | Content and position | CHANGED. The decision also raised one question that is not decided: OD-VERIFY-INPUT | A.2.5, A.2.14, A.4.4, A.4.6, A.4.7, A.7 (`CONFLICT`), 1.2, 1.6 (P3) |
 | D4 | Commit it in that call | CHANGED | A.2.5, A.6 (`activate`), 1.2 (step 5), 1.6 (P2) |
 
