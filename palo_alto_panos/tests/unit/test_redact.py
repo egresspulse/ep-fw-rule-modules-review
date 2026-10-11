@@ -164,3 +164,12 @@ def test_longer_secret_is_replaced_before_a_secret_it_contains() -> None:
     """A secret that contains another leaves no tail behind."""
     cleaned = redact("value FAKE-ABC-DEF end", ["FAKE-ABC", "FAKE-ABC-DEF"])
     assert cleaned == f"value {MARKER} end"
+
+
+def test_lower_case_percent_escapes_of_a_secret_are_redacted() -> None:
+    """S-N7: "%2f" as well as "%2F", for both URL encodings."""
+    secret = "FAKE/key+value=="
+    for echoed in ("FAKE%2fkey%2bvalue%3d%3d", "FAKE%2fkey%2bvalue%3d%3d&x=1"):
+        assert secret not in redact(echoed, [secret])
+        assert "%2f" not in redact(echoed, [secret])
+    assert redact("FAKE%2Fkey%2Bvalue%3D%3D", [secret]) == MARKER

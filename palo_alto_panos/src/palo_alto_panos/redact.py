@@ -28,6 +28,7 @@ from typing import Any, Iterable, List, Mapping, Set
 from urllib.parse import quote, quote_plus
 
 MARKER = "***REDACTED***"
+_PERCENT = re.compile(r"%[0-9A-F]{2}")
 
 # Names that mark a credential, compared in lower case.
 _SECRET_NAMES = frozenset(
@@ -73,7 +74,8 @@ _XML_PAIR = re.compile(
 def _spellings(secret: str) -> Set[str]:
     """Return the spellings of one secret that redaction looks for.
 
-    As sent; URL-encoded (two ways); JSON-escaped, also with "/" escaped as
+    As sent; URL-encoded (two ways, each with upper and lower case percent
+    escapes); JSON-escaped, also with "/" escaped as
     JSON allows; XML-escaped with the named and the numeric references for
     quotes; and each of these again for the secret without white space at
     its ends, which an echo of a value with a final line break may drop.
@@ -84,11 +86,14 @@ def _spellings(secret: str) -> Set[str]:
             continue
         in_json = json.dumps(value)[1:-1]
         in_xml = html.escape(value, quote=False)
+        encoded = [quote(value, safe=""), quote_plus(value)]
+        # A server or a proxy may echo percent escapes in lower case
+        # ("%2f" for "%2F"); both spellings are looked for (S-N7).
+        found.update(_PERCENT.sub(lambda m: m.group(0).lower(), e) for e in encoded)
         found.update(
             {
                 value,
-                quote(value, safe=""),
-                quote_plus(value),
+                *encoded,
                 in_json,
                 in_json.replace("/", "\\/"),
                 in_xml,
