@@ -208,7 +208,7 @@ def test_unacceptable_context_is_validation_for_every_method(
         adapter.remove_block_rule(ctx, RULE),
         adapter.verify_status(ctx, RULE),
         adapter.apply_provider_block(ctx, provider_payload([])),
-        adapter.remove_provider_block(ctx, "{}"),
+        adapter.remove_provider_block(ctx, "EP-d", "EP-p"),
         adapter.activate(ctx),
     ]
     for result in results:
@@ -246,12 +246,16 @@ def test_names_outside_the_managed_set_are_refused_unsent(name: str) -> None:
     assert wire.sent == []
 
 
-def test_provider_rule_id_that_is_a_plain_name_is_refused_unsent() -> None:
-    """A provider block is removed by the id `apply_provider_block` returned."""
+@pytest.mark.parametrize(
+    "names",
+    [("EP-d", "not-managed"), ("not-managed", "EP-p"), ("EP-same", "EP-same")],
+)
+def test_provider_rule_names_outside_the_managed_set_are_refused_unsent(
+    names: Any,
+) -> None:
+    """OD-PROVIDER-ID: both names are checked as rule names; never equal."""
     wire = ScriptedWire([])
-    result = adapter_with(wire).remove_provider_block(
-        make_context(), "EP-provider-a-deny"
-    )
+    result = adapter_with(wire).remove_provider_block(make_context(), *names)
     assert result.error_class == "VALIDATION"
     assert wire.sent == []
 
@@ -1355,9 +1359,7 @@ def test_no_vendor_answer_makes_a_method_raise(answer: WireResponse) -> None:
         fresh().remove_block_rule(ctx, RULE),
         fresh().verify_status(ctx, RULE),
         fresh().apply_provider_block(ctx, provider_payload(["10.0.1.20"])),
-        fresh().remove_provider_block(
-            ctx, '{"deny_rule":"EP-provider-a-deny","pass_rule":"EP-provider-a-pass"}'
-        ),
+        fresh().remove_provider_block(ctx, "EP-provider-a-deny", "EP-provider-a-pass"),
         fresh().activate(ctx),
         fresh().authenticate(password_context()),
     ]
@@ -1370,11 +1372,11 @@ def test_no_vendor_answer_makes_a_method_raise(answer: WireResponse) -> None:
         assert listed.error_class is not None
 
 
-def test_deeply_nested_rule_id_is_validation_not_an_exception() -> None:
-    """A caller's malformed provider block id is refused, not raised."""
+def test_huge_rule_name_is_validation_not_an_exception() -> None:
+    """A caller's malformed rule name is refused, not raised."""
     wire = ScriptedWire([])
-    rule_id = "[" * 200000 + "]" * 200000
-    result = adapter_with(wire).remove_provider_block(make_context(), rule_id)
+    name = "[" * 200000 + "]" * 200000
+    result = adapter_with(wire).remove_provider_block(make_context(), name, name)
     assert result.error_class == "VALIDATION"
     assert wire.sent == []
 
@@ -1472,10 +1474,12 @@ def test_huge_deadline_from_json_is_validation_for_every_method() -> None:
     assert wire.sent == []
 
 
-def test_digit_string_rule_id_is_validation() -> None:
-    """Security finding F3: a provider rule id of 5000 digits is VALIDATION."""
+def test_digit_string_rule_name_is_validation() -> None:
+    """Security finding F3: a provider rule name of 5000 digits is VALIDATION."""
     wire = ScriptedWire([])
-    result = adapter_with(wire).remove_provider_block(make_context(), "1" * 5000)
+    result = adapter_with(wire).remove_provider_block(
+        make_context(), "1" * 5000, "EP-provider-a-pass"
+    )
     assert result.error_class == "VALIDATION"
     assert wire.sent == []
 

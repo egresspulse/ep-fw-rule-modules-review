@@ -13,7 +13,6 @@ as `VALIDATION` before any request is sent.
 from __future__ import annotations
 
 import ipaddress
-import json
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
@@ -593,36 +592,6 @@ def plan_provider_block(payload: Any, settings: Settings) -> ProviderPlan:
     return ProviderPlan(
         request_id, deny, allow, pass_name, (destination, service), exempt, activate
     )
-
-
-def provider_rule_id(deny_rule: str, pass_rule: str) -> str:
-    """Build the rule id of a provider block.
-
-    The module keeps no state between calls (A.2.10), so the id itself has
-    to name both rules for `remove_provider_block` to find them.
-    """
-    handle = {"deny_rule": deny_rule, "pass_rule": pass_rule}
-    return json.dumps(handle, sort_keys=True, separators=(",", ":"))
-
-
-def parse_provider_rule_id(rule_id: Any, prefix: str) -> Tuple[str, str]:
-    """Read a provider block rule id back into its two rule names.
-
-    Raises:
-        ValidationFailure: the id is not one `provider_rule_id` built, or a
-            name in it does not carry the managed prefix.
-    """
-    if not isinstance(rule_id, str) or len(rule_id) > 256:
-        raise ValidationFailure("rule_id must be a string of at most 256 characters")
-    try:
-        handle = json.loads(rule_id)
-    except (ValueError, RecursionError) as error:
-        raise ValidationFailure("rule_id is not a provider block id") from error
-    if not isinstance(handle, dict) or set(handle) != {"deny_rule", "pass_rule"}:
-        raise ValidationFailure("rule_id is not a provider block id")
-    deny = check_name(handle["deny_rule"], "rule_id.deny_rule", prefix)
-    allow = check_name(handle["pass_rule"], "rule_id.pass_rule", prefix)
-    return deny, allow
 
 
 # ---------------------------------------------------------------------------

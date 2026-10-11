@@ -520,7 +520,7 @@ SCENARIOS: List[Scenario] = [
         "commit",
         ["V1.1", "V1.2", "V1.3", "V1.4", "V1.6"],
         lambda a: a.remove_provider_block(
-            API, '{"deny_rule":"EP-provider-a-deny","pass_rule":"EP-provider-a-pass"}'
+            API, "EP-provider-a-deny", "EP-provider-a-pass"
         ),
         _chain(provider_in_force, _with_jobs(10)),
     ),

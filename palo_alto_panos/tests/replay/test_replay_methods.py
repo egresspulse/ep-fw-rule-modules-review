@@ -34,11 +34,8 @@ from support import (
 
 from palo_alto_panos import PaloAltoPanosAdapter
 
-PROVIDER_ID = json.dumps(
-    {"deny_rule": "EP-provider-a-deny", "pass_rule": "EP-provider-a-pass"},
-    sort_keys=True,
-    separators=(",", ":"),
-)
+# OD-PROVIDER-ID: the rule id of a provider block is the name of its deny rule.
+PROVIDER_ID = "EP-provider-a-deny"
 
 
 def writes_of(wire: ReplayWire) -> List[Tuple[str, str]]:
@@ -426,7 +423,9 @@ def test_provider_block_changes_the_pass_rule_in_place() -> None:
 def test_remove_provider_block_deletes_both_rules_and_their_objects() -> None:
     """A.4.7: pass rule, deny rule, then the objects nothing else uses."""
     wire = ReplayWire("remove_provider_block.json")
-    result = adapter_with(wire).remove_provider_block(make_context(), PROVIDER_ID)
+    result = adapter_with(wire).remove_provider_block(
+        make_context(), "EP-provider-a-deny", "EP-provider-a-pass"
+    )
     wire.assert_finished()
     assert result.succeeded is True
     assert result.state == "absent"

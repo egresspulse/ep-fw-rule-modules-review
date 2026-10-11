@@ -383,8 +383,10 @@ class FirewallAdapter(Protocol):
         """Block one destination for all but the exempt sources (A.4.7)."""
         ...
 
-    def remove_provider_block(self, ctx: Context, rule_id: str) -> RuleResult:
-        """Remove a provider block (A.4.7)."""
+    def remove_provider_block(
+        self, ctx: Context, rule_name: str, pass_rule_name: str
+    ) -> RuleResult:
+        """Remove a provider block by its two rule names (A.4.7)."""
         ...
 
     def activate(self, ctx: Context) -> RuleResult:

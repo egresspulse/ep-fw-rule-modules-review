@@ -546,25 +546,6 @@ def test_two_exempt_sources_must_not_share_an_object_name() -> None:
         translate.plan_provider_block(payload, settings())
 
 
-def test_provider_rule_id_round_trip_and_refusals() -> None:
-    """The id names both rules; anything else is not a provider block id."""
-    rule_id = translate.provider_rule_id("EP-d", "EP-p")
-    assert rule_id == '{"deny_rule":"EP-d","pass_rule":"EP-p"}'
-    assert translate.parse_provider_rule_id(rule_id, "EP-") == ("EP-d", "EP-p")
-    for bad in (
-        "EP-d",
-        "{}",
-        "[]",
-        '{"deny_rule":"EP-d"}',
-        '{"deny_rule":"EP-d","pass_rule":"other"}',
-        '{"deny_rule":"x","pass_rule":"EP-p"}',
-        '{"deny_rule":"EP-d","pass_rule":"EP-p","extra":1}',
-        None,
-    ):
-        with pytest.raises(ValidationFailure):
-            translate.parse_provider_rule_id(bad, "EP-")
-
-
 # --- requests ----------------------------------------------------------------
 
 

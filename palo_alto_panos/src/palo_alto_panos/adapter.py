@@ -459,15 +459,24 @@ class PaloAltoPanosAdapter:
         request_id = translate.peek_request_id(block_payload)
         return self._run(ctx, "apply_provider_block", request_id, body)
 
-    def remove_provider_block(self, ctx: Context, rule_id: str) -> RuleResult:
-        """Remove both rules of a provider block and their unused objects."""
+    def remove_provider_block(
+        self, ctx: Context, rule_name: str, pass_rule_name: str
+    ) -> RuleResult:
+        """Remove both rules of a provider block and their unused objects.
+
+        OD-PROVIDER-ID: the Rules Engine names both rules; the `rule_id` of
+        the result is the name of the deny rule.
+        """
 
         def body(call: _Call) -> RuleResult:
             prefix = call.settings.prefix
-            deny, allow = translate.parse_provider_rule_id(rule_id, prefix)
+            deny = translate.check_name(rule_name, "rule_name", prefix)
+            allow = translate.check_name(pass_rule_name, "pass_rule_name", prefix)
+            if deny == allow:
+                raise ValidationFailure("rule_name and pass_rule_name are the same")
             call.rule_name = deny
             self._require_admin(call)
-            return self._remove_rules(call, [allow, deny], rule_id)
+            return self._remove_rules(call, [allow, deny], deny)
 
         return self._run(ctx, "remove_provider_block", None, body)
 
@@ -1288,7 +1297,8 @@ class PaloAltoPanosAdapter:
 
     def _apply_provider(self, call: _Call, plan: translate.ProviderPlan) -> RuleResult:
         """Bring the two rules of a provider block to the planned content."""
-        rule_id = translate.provider_rule_id(plan.deny.name, plan.pass_rule_name)
+        # OD-PROVIDER-ID: the rule id of a provider block is its deny rule.
+        rule_id = plan.deny.name
         deny_entry = self._read_rule(call, plan.deny.name)
         pass_entry = self._read_rule(call, plan.pass_rule_name)
         missing = self._missing_objects(call, plan.shared_objects + plan.exempt_objects)
