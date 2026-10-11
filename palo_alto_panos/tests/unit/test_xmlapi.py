@@ -36,8 +36,52 @@ def test_answer_with_a_doctype_or_entity_declaration_is_refused(body: bytes) -> 
 def test_answer_that_hides_a_declaration_in_another_encoding_is_refused() -> None:
     """The guard reads what the parser would read: UTF-16 is not accepted."""
     hidden = '<!DOCTYPE r [<!ENTITY a "b">]><response status="success"/>'
-    with pytest.raises(XmlRefusedError, match="UTF-8"):
+    with pytest.raises(XmlRefusedError, match="NUL"):
         parse_answer(hidden.encode("utf-16"))
+
+
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be", "utf-32-le"])
+def test_utf16_answer_without_a_byte_order_mark_is_refused(encoding: str) -> None:
+    """OD-XML, security item N1: no BOM, entities declared, still refused.
+
+    The pilot decoded a UTF-16-LE answer without a byte order mark as UTF-8
+    (every other byte NUL), the declaration guard did not see the spaced
+    out keywords, and the parser expanded the entity.
+    """
+    hidden = (
+        '<?xml version="1.0" encoding="utf-16"?>'
+        '<!DOCTYPE r [<!ENTITY e "X">]>'
+        '<response status="success"><msg>&e;</msg></response>'
+    )
+    with pytest.raises(XmlRefusedError, match="NUL"):
+        parse_answer(hidden.encode(encoding))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"API Error: Type [config] not authorized for user role.",
+        b"\xef\xbb\xbf<response status='success'/>",
+        b"x<response status='success'/>",
+        b"",
+    ],
+)
+def test_answer_that_does_not_begin_with_a_tag_is_refused(body: bytes) -> None:
+    """OD-XML: only white space may precede the first '<'."""
+    with pytest.raises(XmlRefusedError, match="begin"):
+        parse_answer(body)
+
+
+def test_nul_byte_in_an_otherwise_utf8_answer_is_refused() -> None:
+    """OD-XML: a NUL byte is refused before the encoding is even read."""
+    with pytest.raises(XmlRefusedError, match="NUL"):
+        parse_answer(b"<response status='success'>\x00</response>")
+
+
+def test_leading_white_space_is_accepted() -> None:
+    """OD-XML: white space before the first '<' is allowed."""
+    answer = parse_answer(b" \r\n\t<response status='success'/>")
+    assert answer.status == "success"
 
 
 def test_other_unusable_answers_are_refused() -> None:

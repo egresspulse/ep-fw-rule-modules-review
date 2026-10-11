@@ -37,6 +37,9 @@ _NOTHING_TO_COMMIT = "no changes to commit"
 # Declarations that make an answer unacceptable. XML keywords are upper
 # case; matching without regard to case refuses a little more than needed.
 _FORBIDDEN_DECLARATION = re.compile(r"<!\s*(DOCTYPE|ENTITY)", re.IGNORECASE)
+# An answer must begin with '<' after optional white space (OD-XML). A byte
+# order mark is not white space and is refused with everything else.
+_STARTS_LIKE_XML = re.compile(r"[ \t\r\n]*<")
 
 # An answer much larger than any the module asks for is refused unparsed.
 MAX_XML_BYTES = 8 * 1024 * 1024
@@ -75,13 +78,25 @@ class JobView:
 def parse_answer(body: bytes) -> XmlAnswer:
     """Parse an XML API answer after the guard has accepted it.
 
+    The checks run in this order, each before the next (OD-XML): size, NUL
+    byte, strict UTF-8, first character '<', no declaration, then the parser.
+
     Raises:
-        XmlRefusedError: the answer is too large, is not UTF-8, declares a
-            document type or an entity, is not well-formed, or its root is
-            not a `response` element.
+        XmlRefusedError: the answer is too large, holds a NUL byte, is not
+            UTF-8, does not begin with '<', declares a document type or an
+            entity, is not well-formed, or its root is not a `response`
+            element.
     """
     if len(body) > MAX_XML_BYTES:
         raise XmlRefusedError("the XML answer is larger than the module accepts")
+    # OD-XML: UTF-8 only. A NUL byte never occurs in a UTF-8 XML answer but
+    # fills every other code unit of UTF-16 and UTF-32; refusing it first
+    # means no other encoding can slip past the checks below as "UTF-8 with
+    # NUL characters" (security item N1: a UTF-16 answer without a byte
+    # order mark decoded as such, hid its declarations from the guard and
+    # had its entities expanded).
+    if b"\x00" in body:
+        raise XmlRefusedError("the XML answer holds a NUL byte")
     try:
         # Decoding first means the guard below reads the same characters the
         # parser will read; an answer in another encoding cannot hide a
@@ -89,6 +104,8 @@ def parse_answer(body: bytes) -> XmlAnswer:
         text = body.decode("utf-8")
     except UnicodeDecodeError as error:
         raise XmlRefusedError("the XML answer is not UTF-8") from error
+    if not _STARTS_LIKE_XML.match(text):
+        raise XmlRefusedError("the XML answer does not begin with '<'")
     if _FORBIDDEN_DECLARATION.search(text):
         raise XmlRefusedError("the XML answer holds a DOCTYPE or ENTITY declaration")
     try:
