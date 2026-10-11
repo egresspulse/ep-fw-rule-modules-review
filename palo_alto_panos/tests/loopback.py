@@ -19,7 +19,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Iterator, List, Optional, Tuple
 
 SCRATCH_PARENT = Path(__file__).resolve().parents[1] / ".test-tmp"
 
@@ -63,6 +63,26 @@ def make_certificate(
     return key, cert
 
 
+def loopback_address() -> Tuple[int, Any]:
+    """Return the family and socket address that `localhost` resolves to first.
+
+    The module connects to the first address a name resolves to (OD-ADDR).
+    A test server must therefore listen on that address, whichever family
+    the machine prefers: Linux hosts usually answer 127.0.0.1 first, macOS
+    answers ::1 first.
+    """
+    family, _, _, _, sockaddr = socket.getaddrinfo(
+        "localhost", 0, type=socket.SOCK_STREAM
+    )[0]
+    return family, sockaddr
+
+
+def bound_host(sockaddr: Any) -> str:
+    """Return the address of `sockaddr` as a URL host (brackets for IPv6)."""
+    address = str(sockaddr[0])
+    return f"[{address}]" if ":" in address else address
+
+
 def scratch_folder() -> Iterator[Path]:
     """Yield a fresh folder for key material and remove it afterwards."""
     SCRATCH_PARENT.mkdir(exist_ok=True)
@@ -82,7 +102,7 @@ _SERVER_FAULTS = (OSError, ssl.SSLError)
 
 
 class SlowTlsServer:
-    """A TLS 1.3 server on 127.0.0.1 that answers as slowly as it is told.
+    """A TLS 1.3 server on the loopback address that answers as slowly as told.
 
     `behaviour(raw_socket, server)` handles one accepted TCP connection; the
     helpers below build the usual slow answers. `stop` ends every handler
@@ -101,10 +121,13 @@ class SlowTlsServer:
         self.requests: List[bytes] = []
         self.opened: List[ssl.SSLSocket] = []
         self.stopping = threading.Event()
-        self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.listener.bind(("127.0.0.1", 0))
+        family, sockaddr = loopback_address()
+        self.listener = socket.socket(family, socket.SOCK_STREAM)
+        self.listener.bind(sockaddr)
         self.listener.listen(8)
         self.listener.settimeout(0.1)
+        self.address = str(self.listener.getsockname()[0])
+        self.host = bound_host(self.listener.getsockname())
         self.port = self.listener.getsockname()[1]
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()

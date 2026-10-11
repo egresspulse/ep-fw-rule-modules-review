@@ -2,7 +2,7 @@
 
 These tests prove the transport hardening (A.2.12, A.2.13) with real TLS
 handshakes and without any other machine: the server runs in this process
-on 127.0.0.1 and its certificate is made by the `openssl` command when the
+on the loopback address and its certificate is made by the `openssl` command when the
 tests start. The private key exists only in a temporary directory under the
 module's own folder and is deleted when the tests end. Without an `openssl`
 command the tests fail with a clear message; they are never skipped.
@@ -17,11 +17,11 @@ import socket
 import ssl
 import threading
 from pathlib import Path
-from typing import Iterator, List
+from typing import Any, Iterator, List
 
 import pytest
 
-from loopback import make_certificate, scratch_folder
+from loopback import bound_host, loopback_address, make_certificate, scratch_folder
 
 from palo_alto_panos.transport import UrllibWire, WireFailure, WireResponse
 
@@ -51,6 +51,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """Keep the test output quiet."""
 
 
+class _LoopbackHTTPServer(http.server.HTTPServer):
+    """An HTTP server bound to the address `localhost` resolves to first."""
+
+    def __init__(self, family: int, sockaddr: Any, handler: type) -> None:
+        """Pick the socket family before the socket is made."""
+        self.address_family = family
+        super().__init__(sockaddr, handler)
+
+
 class Lab:
     """A loopback TLS server and the certificates around it."""
 
@@ -63,7 +72,9 @@ class Lab:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.maximum_version = highest
         context.load_cert_chain(str(cert), str(key))
-        self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        family, sockaddr = loopback_address()
+        self.host = bound_host(sockaddr)
+        self.server = _LoopbackHTTPServer(family, sockaddr, Handler)
         self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -121,7 +132,7 @@ def test_wrong_ca_bundle_is_a_tls_failure(lab: Lab) -> None:
 
 def test_host_name_is_checked_against_the_certificate(lab: Lab) -> None:
     """A.2.12: the right bundle does not excuse the wrong host name."""
-    url = lab.url("/ok", host="127.0.0.1")
+    url = lab.url("/ok", host=lab.host)
     outcome = UrllibWire(lab.ca_pem).send(url, "GET", {}, None, 5.0)
     assert isinstance(outcome, WireFailure)
     assert outcome.kind == "tls"

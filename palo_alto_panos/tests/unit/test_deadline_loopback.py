@@ -4,7 +4,7 @@ Security finding F1 and conformance finding 4: the pilot handed the whole
 remaining budget to each blocking step and checked the clock only between
 body chunks, so a peer that sent its header or its body one byte at a time
 held a call six times past its deadline. These tests run a real TLS server on
-127.0.0.1 that is slow in each phase and measure the whole public method.
+the loopback address that is slow in each phase and measure the whole public method.
 
 The deadline is a constructor argument of the adapter (default 30 seconds);
 a context that carries `deadline_seconds` is VALIDATION.
@@ -151,7 +151,7 @@ def test_deadline_is_a_constructor_argument_of_thirty_seconds() -> None:
 
 
 def _adapter(**kwargs: Any) -> PaloAltoPanosAdapter:
-    """Return an adapter with the real wire that may reach 127.0.0.1."""
+    """Return an adapter with the real wire that may reach the loopback address."""
     return LoopbackAdapter(**kwargs)
 
 

@@ -194,7 +194,7 @@ def test_wire_connects_to_the_given_address_and_checks_the_host_name(
     server = SlowTlsServer(folder, _ok)
     monkeypatch.setattr(transport.socket, "getaddrinfo", no_lookup)
     try:
-        wire = UrllibWire(server.ca_pem, "127.0.0.1")
+        wire = UrllibWire(server.ca_pem, server.address)
         outcome = wire.send(server.url("localhost") + "/x", "GET", {}, None, 5.0)
     finally:
         server.stop()

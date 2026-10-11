@@ -384,16 +384,16 @@ def fake_resolver(host: str, port: int, seconds_left: float) -> List[str]:
 
 
 class LoopbackAdapter(PaloAltoPanosAdapter):
-    """An adapter that may connect to 127.0.0.1, for loopback tests only.
+    """An adapter that may connect to the loopback address, for loopback tests.
 
     OD-ADDR makes the module refuse loopback addresses. Tests that run a TLS
-    server on 127.0.0.1 use this subclass, which lets exactly that address
+    server on the loopback address use this subclass, which lets that address
     through; the module offers no switch for it, in a context or otherwise.
     """
 
     def _address_refusal(self, address: Any) -> Optional[str]:
-        """Accept 127.0.0.1; apply the module's rules to anything else."""
-        if str(address) == "127.0.0.1":
+        """Accept a loopback address; apply the module's rules to anything else."""
+        if address.is_loopback:
             return None
         return super()._address_refusal(address)
 
