@@ -11,6 +11,7 @@ import logging
 from typing import Any, Dict, List
 
 import pytest
+from fakefw import FakeFirewall
 from support import (
     DST_OBJECT,
     FAKE_API_KEY,
@@ -206,7 +207,7 @@ def test_unacceptable_context_is_validation_for_every_method(
         adapter.health_check(ctx),
         adapter.apply_block_rule(ctx, block_payload()),
         adapter.remove_block_rule(ctx, RULE),
-        adapter.verify_status(ctx, RULE),
+        adapter.verify_status(ctx, block_payload()),
         adapter.apply_provider_block(ctx, provider_payload([])),
         adapter.remove_provider_block(ctx, "EP-d", "EP-p"),
         adapter.activate(ctx),
@@ -242,7 +243,8 @@ def test_names_outside_the_managed_set_are_refused_unsent(name: str) -> None:
     wire = ScriptedWire([])
     adapter = adapter_with(wire)
     assert adapter.remove_block_rule(make_context(), name).error_class == "VALIDATION"
-    assert adapter.verify_status(make_context(), name).error_class == "VALIDATION"
+    payload = block_payload(rule_name=name)
+    assert adapter.verify_status(make_context(), payload).error_class == "VALIDATION"
     assert wire.sent == []
 
 
@@ -298,19 +300,26 @@ def test_context_repr_holds_no_secret() -> None:
 def test_unloadable_ca_bundle_is_validation_with_the_real_wire() -> None:
     """A.2.12: a bundle that is no certificate is refused; nothing connects."""
     adapter = PaloAltoPanosAdapter(resolver=fake_resolver)
-    result = adapter.verify_status(make_context(), RULE)
+    result = adapter.verify_status(make_context(), block_payload())
     assert result.error_class == "VALIDATION"
     assert "ca_pem" in (result.error_detail or "")
 
 
 def test_request_id_of_the_context_is_used_and_else_one_is_generated() -> None:
-    """A.8: methods without a payload still carry a request id."""
-    wire = ScriptedWire([*ABSENT_IN_FORCE, rest_absent()] * 2)
-    adapter = adapter_with(wire)
-    given = adapter.verify_status(make_context(request_id="ctx-request-7"), RULE)
+    """A.5, A.8: methods without a payload still carry a request id.
+
+    The context's `request_id` serves a method without a payload; a payload's
+    own `request_id` wins; without either the module generates one.
+    """
+    adapter = adapter_with(FakeFirewall())
+    given = adapter.remove_block_rule(make_context(request_id="ctx-request-7"), RULE)
     assert given.request_id == "ctx-request-7"
-    generated = adapter.verify_status(make_context(), RULE)
+    generated = adapter.remove_block_rule(make_context(), RULE)
     assert len(generated.request_id) == 36
+    payload_wins = adapter.verify_status(
+        make_context(request_id="ctx-request-7"), block_payload()
+    )
+    assert payload_wins.request_id == REQUEST_ID
 
 
 # --- the deadline budget ----------------------------------------------------------
@@ -339,7 +348,7 @@ def test_read_only_call_may_use_the_whole_budget() -> None:
     """No budget is held back where there is nothing to undo."""
     clock = FakeClock()
     wire = ScriptedWire([*ABSENT_IN_FORCE, rest_absent()], clock=clock)
-    adapter_with(wire, clock, 20).verify_status(make_context(), RULE)
+    adapter_with(wire, clock, 20).verify_status(make_context(), block_payload())
     assert wire.timeouts[0] == 20 - RETURN_MARGIN_SECONDS
 
 
@@ -485,7 +494,9 @@ def test_rule_already_staged_while_the_module_commits_is_activating() -> None:
         "<result>PEND</result></job></result></response>"
     )
     steps = [*ABSENT_IN_FORCE, rest_entries([rule_entry()]), jobs]
-    result = adapter_with(ScriptedWire(steps)).verify_status(make_context(), RULE)
+    result = adapter_with(ScriptedWire(steps)).verify_status(
+        make_context(), block_payload()
+    )
     assert (result.state, result.activation_id) == ("activating", "9")
 
 
@@ -494,7 +505,7 @@ def test_staged_rule_without_a_known_administrator_is_staged() -> None:
     ctx = make_context(vendor_options={"rest_version": "v11.1"})
     steps = [*ABSENT_IN_FORCE, rest_entries([rule_entry()])]
     wire = ScriptedWire(steps)
-    result = adapter_with(wire).verify_status(ctx, RULE)
+    result = adapter_with(wire).verify_status(ctx, block_payload())
     assert result.state == "staged"
     assert len(wire.sent) == 3
 
@@ -672,7 +683,7 @@ def test_redirect_is_vendor_error_not_retryable_and_not_followed() -> None:
     """A.2.13: a 3xx answer is VENDOR_ERROR; one request, no second."""
     redirect = WireResponse(302, {"location": "https://192.0.2.50/elsewhere"}, b"")
     wire = ScriptedWire([redirect])
-    result = adapter_with(wire).verify_status(make_context(), RULE)
+    result = adapter_with(wire).verify_status(make_context(), block_payload())
     assert (result.error_class, result.retryable) == ("VENDOR_ERROR", False)
     assert result.vendor_response.http_status == 302
     assert len(wire.sent) == 1
@@ -685,7 +696,9 @@ def test_xml_answer_with_a_doctype_is_vendor_error() -> None:
         '<!DOCTYPE r [<!ENTITY a "b">]><response status="success">'
         f"<result><entry name='{RULE}'/></result></response>"
     )
-    result = adapter_with(ScriptedWire([hostile])).verify_status(make_context(), RULE)
+    result = adapter_with(ScriptedWire([hostile])).verify_status(
+        make_context(), block_payload()
+    )
     assert (result.succeeded, result.error_class) == (False, "VENDOR_ERROR")
     assert "DOCTYPE" in (result.error_detail or "")
 
@@ -769,8 +782,8 @@ def test_key_is_held_in_memory_and_reused_by_the_next_call() -> None:
     steps = [xml_answer(KEY_ANSWER)] + [*ABSENT_IN_FORCE, rest_absent()] * 2
     wire = ScriptedWire(steps)
     adapter = adapter_with(wire)
-    adapter.verify_status(password_context(), RULE)
-    adapter.verify_status(password_context(), RULE)
+    adapter.verify_status(password_context(), block_payload())
+    adapter.verify_status(password_context(), block_payload())
     keygens = [t for _, t in wire.targets() if "type=keygen" in t]
     assert len(keygens) == 1
     assert wire.sent[-1][2]["X-PAN-KEY"] == "FAKE-SESSION-KEY-1"
@@ -878,7 +891,7 @@ def test_wire_turns_an_unsendable_header_into_a_failure_without_the_key() -> Non
 def test_rule_in_force_but_disabled_is_conflict_not_enforced() -> None:
     """A switched-off rule blocks nothing and is not reported as enforced."""
     wire = ScriptedWire([running_xml(extra="<disabled>yes</disabled>")])
-    result = adapter_with(wire).verify_status(make_context(), RULE)
+    result = adapter_with(wire).verify_status(make_context(), block_payload())
     assert (result.succeeded, result.error_class) == (False, "CONFLICT")
     assert result.observed is not None and result.observed.enabled is False
 
@@ -890,7 +903,9 @@ def test_running_read_that_fails_is_not_taken_for_absent() -> None:
         "<msg>API Error: Type [op] not authorized for user role.</msg></response>",
         403,
     )
-    result = adapter_with(ScriptedWire([denied])).verify_status(make_context(), RULE)
+    result = adapter_with(ScriptedWire([denied])).verify_status(
+        make_context(), block_payload()
+    )
     assert (result.succeeded, result.error_class) == (False, "PERMISSION_DENIED")
     assert result.state == "failed"
 
@@ -1209,7 +1224,9 @@ def test_job_list_that_cannot_be_read_fails_the_status_instead_of_guessing() -> 
         "<response status='error' code='17'><msg>Invalid command</msg></response>"
     )
     steps = [*ABSENT_IN_FORCE, rest_entries([rule_entry()]), broken]
-    result = adapter_with(ScriptedWire(steps)).verify_status(make_context(), RULE)
+    result = adapter_with(ScriptedWire(steps)).verify_status(
+        make_context(), block_payload()
+    )
     assert (result.succeeded, result.error_class) == (False, "VALIDATION")
 
 
@@ -1281,7 +1298,7 @@ def test_held_key_is_not_shared_with_a_context_that_has_another_password() -> No
     ]
     wire = ScriptedWire(steps)
     adapter = adapter_with(wire)
-    assert adapter.verify_status(password_context(), RULE).succeeded is True
+    assert adapter.verify_status(password_context(), block_payload()).succeeded is True
     other = make_context(
         credentials={
             "kind": "user_password",
@@ -1290,7 +1307,7 @@ def test_held_key_is_not_shared_with_a_context_that_has_another_password() -> No
         },
         vendor_options={"rest_version": "v11.1"},
     )
-    result = adapter.verify_status(other, RULE)
+    result = adapter.verify_status(other, block_payload())
     assert result.error_class == "AUTH_FAILED"
     assert wire.targets()[-1][1] == "/api/?type=keygen"
 
@@ -1357,7 +1374,7 @@ def test_no_vendor_answer_makes_a_method_raise(answer: WireResponse) -> None:
         fresh().health_check(ctx),
         fresh().apply_block_rule(ctx, block_payload()),
         fresh().remove_block_rule(ctx, RULE),
-        fresh().verify_status(ctx, RULE),
+        fresh().verify_status(ctx, block_payload()),
         fresh().apply_provider_block(ctx, provider_payload(["10.0.1.20"])),
         fresh().remove_provider_block(ctx, "EP-provider-a-deny", "EP-provider-a-pass"),
         fresh().activate(ctx),
@@ -1387,7 +1404,7 @@ def test_ca_bundle_with_non_ascii_text_is_validation() -> None:
         "-----BEGIN CERTIFICATE-----\n" + chr(233) + "\n-----END CERTIFICATE-----\n"
     )
     adapter = PaloAltoPanosAdapter(resolver=fake_resolver)
-    result = adapter.verify_status(make_context(ca_pem=bundle), RULE)
+    result = adapter.verify_status(make_context(ca_pem=bundle), block_payload())
     assert result.error_class == "VALIDATION"
 
 
@@ -1515,7 +1532,7 @@ def test_plain_text_role_refusal_is_permission_denied_without_renewal() -> None:
         403, {}, b"API Error: Type [config] not authorized for user role."
     )
     wire = ScriptedWire([xml_answer(KEY_ANSWER), refusal])
-    result = adapter_with(wire).verify_status(password_context(), RULE)
+    result = adapter_with(wire).verify_status(password_context(), block_payload())
     assert result.error_class == "PERMISSION_DENIED"
     assert result.retryable is False
     keygens = [t for t in wire.targets() if "type=keygen" in t[1]]

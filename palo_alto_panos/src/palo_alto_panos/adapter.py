@@ -377,34 +377,48 @@ class PaloAltoPanosAdapter:
 
         return self._run(ctx, "remove_block_rule", None, body)
 
-    def verify_status(self, ctx: Context, rule_name: str) -> RuleResult:
-        """Report the state of one rule, read-only (A.4.6).
+    def verify_status(self, ctx: Context, rule_payload: Dict[str, Any]) -> RuleResult:
+        """Report the state of one rule, read-only (A.4.6, OD-VERIFY-INPUT).
 
-        `enforced` when the rule is in the running configuration; else
-        `staged` when it is in the candidate configuration, or `activating`
-        when a commit job of the module's administrator is still running;
-        else `absent`. A rule that is in force but switched off is reported
-        as `CONFLICT`, because it no longer blocks anything.
+        The method takes the rule payload of A.6 and compares the rule it
+        finds with what the module would write for that payload; the
+        payload's `activate` is ignored. `enforced` when the running
+        configuration holds the rule as asked; else `staged` when the
+        candidate configuration holds it as asked, or `activating` when a
+        commit job of the module's administrator is still running; else
+        `absent`, and that only by the proof of absence of section 1.3. A
+        rule that is present and differs, a disabled rule included, is
+        `CONFLICT` with `observed` filled.
         """
 
         def body(call: _Call) -> RuleResult:
-            name = translate.check_name(rule_name, "rule_name", call.settings.prefix)
+            plan = translate.plan_block(rule_payload, call.settings)
+            name = plan.rule.name
             call.rule_name = name
             running = self._read_running(call, name)
             if running is not None:
                 call.observed = self._observed(call, running)
-                if not running.enabled:
-                    raise _conflict(f"rule {name} is in force but disabled")
+                self._require_match(call, plan.rule, running, "in force")
                 return self._done(call, STATE_ENFORCED, rule_id=name)
             candidate = self._read_rule(call, name)
             if candidate is None:
                 return self._done(call, STATE_ABSENT, rule_id=name)
-            call.observed = self._observed(call, translate.rule_view(candidate))
+            view = translate.rule_view(candidate)
+            call.observed = self._observed(call, view)
+            self._require_match(call, plan.rule, view, "staged")
             job = self._own_commit_job(call)
             state = STATE_STAGED if job is None else STATE_ACTIVATING
             return self._done(call, state, rule_id=name, activation_id=job)
 
-        return self._run(ctx, "verify_status", None, body, reserve=False)
+        request_id = translate.peek_request_id(rule_payload)
+        return self._run(ctx, "verify_status", request_id, body, reserve=False)
+
+    def _require_match(
+        self, call: _Call, spec: RuleSpec, view: RuleView, where: str
+    ) -> None:
+        """End the call with CONFLICT when a rule differs from the plan."""
+        if not translate.rule_matches(spec, view):
+            raise _conflict(f"rule {spec.name} is {where} with other content")
 
     def list_managed_rules(self, ctx: Context) -> ListResult:
         """List every rule whose name begins with the managed prefix (A.4.8).

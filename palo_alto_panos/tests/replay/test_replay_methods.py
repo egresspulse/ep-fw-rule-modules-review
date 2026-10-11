@@ -292,7 +292,7 @@ def test_expired_key_with_api_key_is_auth_failed_without_renewal() -> None:
 def test_renewed_key_is_used_for_the_repeated_request() -> None:
     """A.4.2: after the renewal the request is repeated with the new key."""
     wire = ReplayWire("auth_renewed_key.json", api_key=None)
-    result = adapter_with(wire).verify_status(password_context(), RULE)
+    result = adapter_with(wire).verify_status(password_context(), block_payload())
     wire.assert_finished()
     assert result.succeeded is True
     assert result.state == "enforced"
@@ -326,7 +326,7 @@ def test_remove_block_rule_already_absent_is_success_without_a_write() -> None:
 def test_verify_status_enforced() -> None:
     """A.4.6: a rule in the running configuration is `enforced`."""
     wire = ReplayWire("verify_status_enforced.json")
-    result = adapter_with(wire).verify_status(make_context(), RULE)
+    result = adapter_with(wire).verify_status(make_context(), block_payload())
     wire.assert_finished()
     assert result.state == "enforced"
     assert result.rule_id == RULE
@@ -340,7 +340,7 @@ def test_verify_status_enforced() -> None:
 def test_verify_status_absent() -> None:
     """A.4.6, P6: a rule in neither configuration is `absent`."""
     wire = ReplayWire("verify_status_absent.json")
-    result = adapter_with(wire).verify_status(make_context(), RULE)
+    result = adapter_with(wire).verify_status(make_context(), block_payload())
     wire.assert_finished()
     assert result.succeeded is True
     assert result.state == "absent"
@@ -349,7 +349,7 @@ def test_verify_status_absent() -> None:
 def test_verify_status_staged() -> None:
     """A.4.6: a rule in the candidate configuration only is `staged`."""
     wire = ReplayWire("verify_status_staged.json")
-    result = adapter_with(wire).verify_status(make_context(), RULE)
+    result = adapter_with(wire).verify_status(make_context(), block_payload())
     wire.assert_finished()
     assert result.state == "staged"
     assert writes_of(wire) == []
@@ -476,4 +476,4 @@ def test_close_sends_nothing_and_drops_the_held_key() -> None:
     # The first adapter holds no key any more: its next call must sign in,
     # which the exhausted recording refuses.
     with pytest.raises(AssertionError):
-        adapter.verify_status(password_context(), RULE)
+        adapter.verify_status(password_context(), block_payload())

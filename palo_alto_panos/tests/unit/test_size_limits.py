@@ -189,7 +189,9 @@ def test_observed_member_names_are_cut_to_1024_characters() -> None:
         f"<entry name='{RULE}'><source><member>{long_name}</member></source>"
         "<action>drop</action></entry></result></response>"
     )
-    result = adapter_with(ScriptedWire([running])).verify_status(make_context(), RULE)
+    result = adapter_with(ScriptedWire([running])).verify_status(
+        make_context(), block_payload()
+    )
     assert result.observed is not None
     assert all(len(name) <= 1024 for name in result.observed.source)
     assert result.observed.source[0] == "n" * 1024

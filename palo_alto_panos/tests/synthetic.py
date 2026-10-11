@@ -457,7 +457,7 @@ SCENARIOS: List[Scenario] = [
         "auth_renewed_key",
         "user and password: the key is refused, renewed once, then accepted",
         ["V1.1", "V1.4", "V1.7"],
-        lambda a: a.verify_status(PASSWORD, RULE),
+        lambda a: a.verify_status(PASSWORD, block_payload()),
         _renewed_key,
     ),
     Scenario(
@@ -528,13 +528,13 @@ SCENARIOS: List[Scenario] = [
         "verify_status_absent",
         "verify_status: the rule is in neither configuration",
         ["V1.1", "V1.4", "V1.7"],
-        lambda a: a.verify_status(API, RULE),
+        lambda a: a.verify_status(API, block_payload()),
     ),
     Scenario(
         "verify_status_enforced",
         "verify_status: the rule is in the running configuration",
         ["V1.4"],
-        lambda a: a.verify_status(API, RULE),
+        lambda a: a.verify_status(API, block_payload()),
         block_in_force,
     ),
     Scenario(
@@ -542,7 +542,7 @@ SCENARIOS: List[Scenario] = [
         "verify_status: the rule is in the candidate configuration only, no commit "
         "job runs",
         ["V1.1", "V1.2", "V1.4", "V1.6"],
-        lambda a: a.verify_status(API, RULE),
+        lambda a: a.verify_status(API, block_payload()),
         staged_block,
     ),
 ]

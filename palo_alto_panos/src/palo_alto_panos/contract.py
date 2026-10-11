@@ -368,8 +368,8 @@ class FirewallAdapter(Protocol):
         """Delete one rule and the objects only it used (A.4.5)."""
         ...
 
-    def verify_status(self, ctx: Context, rule_name: str) -> RuleResult:
-        """Read one rule by name and report its state (A.4.6)."""
+    def verify_status(self, ctx: Context, rule_payload: Dict[str, Any]) -> RuleResult:
+        """Report the state of one rule against its payload (A.4.6)."""
         ...
 
     def list_managed_rules(self, ctx: Context) -> ListResult:

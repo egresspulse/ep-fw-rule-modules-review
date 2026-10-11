@@ -45,7 +45,7 @@ def test_read_back_works_under_the_narrow_role() -> None:
     adapter = adapter_with(fw)
     applied = adapter.apply_block_rule(make_context(), block_payload())
     assert (applied.succeeded, applied.state) == (True, "enforced")
-    verified = adapter.verify_status(make_context(), RULE)
+    verified = adapter.verify_status(make_context(), block_payload())
     assert (verified.succeeded, verified.state) == (True, "enforced")
     assert "config" not in _types(fw)
     reads = [r.query["cmd"] for r in fw.received if r.is_xml("op", "<running>")]
@@ -74,7 +74,7 @@ def test_no_such_node_while_the_rulebase_lists_the_rule_is_not_absent() -> None:
 def test_verify_status_is_absent_only_after_the_rulebase_read() -> None:
     """Section 1.3: absent needs the rulebase node read to succeed."""
     fw = FakeFirewall()
-    result = adapter_with(fw).verify_status(make_context(), RULE)
+    result = adapter_with(fw).verify_status(make_context(), block_payload())
     assert (result.succeeded, result.state) == (True, "absent")
     assert any(r.is_xml("op", "/rulebase/security/rules</xpath>") for r in fw.received)
 
@@ -89,7 +89,7 @@ def test_failed_rulebase_read_is_never_absent() -> None:
     for call in ("verify", "remove"):
         adapter = adapter_with(fw)
         if call == "verify":
-            result = adapter.verify_status(make_context(), RULE)
+            result = adapter.verify_status(make_context(), block_payload())
         else:
             result = adapter.remove_block_rule(make_context(), RULE)
         assert result.succeeded is False
@@ -111,7 +111,7 @@ def test_missing_vsys_is_never_absent() -> None:
         ),
         RULE,
     )
-    verified = adapter.verify_status(ctx, RULE)
+    verified = adapter.verify_status(ctx, block_payload())
     for result in (removed, verified):
         assert result.succeeded is False
         assert result.state != "absent"
