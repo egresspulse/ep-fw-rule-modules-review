@@ -8,6 +8,8 @@ Three layers, each small enough to test alone:
 * `UrllibWire` sends one request and reports one outcome. Its opener holds
   no redirect handler and no proxy handler, so a 3xx answer comes back as an
   answer and proxy settings of the environment are never read (A.2.13).
+  Its connection class bounds every blocking step of the exchange by one
+  moment, the end of the request's share of the deadline (OD-DEADLINE).
 * `Transport` applies the retry rules of A.7 inside a deadline budget
   (A.2.11) and writes one structured log line per attempt (A.8).
 
@@ -19,6 +21,8 @@ from __future__ import annotations
 
 import email.utils
 import http.client
+import io
+import ipaddress
 import json
 import logging
 import re
@@ -28,7 +32,18 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Optional, Protocol, Set, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Protocol,
+    Set,
+    Tuple,
+    Union,
+    cast,
+)
 from urllib.parse import quote, urlencode
 
 from . import assumptions
@@ -55,6 +70,11 @@ BACKOFF_CAP_SECONDS = 8.0
 # The least time worth starting an attempt with. Below it the budget cannot
 # cover a TLS handshake and an answer, and the call returns TIMEOUT instead.
 MIN_ATTEMPT_SECONDS = 0.25
+
+# The time kept free at the end of every attempt for the module to classify
+# the outcome and build its result, so that the call itself returns before
+# its deadline and not merely the socket (OD-DEADLINE).
+RETURN_MARGIN_SECONDS = 0.05
 
 # Answers are read in chunks of this size. An answer larger than
 # `limits.MAX_ANSWER_BYTES` is refused, never cut (OD-SIZE).
@@ -176,8 +196,195 @@ def build_tls_context(ca_pem: str) -> ssl.SSLContext:
     return context
 
 
+class UnsentTimeoutError(TimeoutError):
+    """The deadline passed before the request could have left: during name
+    resolution, the connection or the TLS handshake."""
+
+
+def _left(end: float) -> float:
+    """Return the seconds left until `end`; raise once none are left."""
+    left = end - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("the deadline of the call has passed")
+    return left
+
+
+def resolve(host: str, port: int, end: float) -> List[Tuple[Any, ...]]:
+    """Return the socket addresses of a host, as `getaddrinfo` gives them.
+
+    An IP literal needs no resolution and is returned as it is. For a name,
+    `getaddrinfo` is the only resolver of the standard library and it takes
+    no timeout; a thread to bound it is not allowed (A.2.11). The module
+    checks the deadline before the lookup and again after it, and fails the
+    request as TIMEOUT when the lookup ended past it. What is bounded: the
+    call never starts a lookup after its deadline and never connects after a
+    lookup that outlasted it. What is not bounded: one lookup in progress,
+    which the system resolver ends by its own timeout (on Linux with glibc,
+    `timeout` and `attempts` of resolv.conf; by default 5 seconds per try).
+    A Client that needs the bound to be exact gives `mgmt_url` an IP literal.
+    """
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        family = socket.AF_INET6 if literal.version == 6 else socket.AF_INET
+        sockaddr: Tuple[Any, ...] = (host, port)
+        if literal.version == 6:
+            sockaddr = (host, port, 0, 0)
+        return [(family, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", sockaddr)]
+    if end - time.monotonic() <= 0:
+        raise UnsentTimeoutError("no time was left for name resolution")
+    found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    if end - time.monotonic() <= 0:
+        raise UnsentTimeoutError("name resolution outlasted the deadline")
+    return [tuple(info) for info in found]
+
+
+def _connect(host: str, port: int, end: float) -> socket.socket:
+    """Open a TCP connection to the first address of the host, by `end`."""
+    family, kind, proto, _, sockaddr = resolve(host, port, end)[0]
+    sock = socket.socket(family, kind, proto)
+    try:
+        sock.settimeout(_left(end))
+        sock.connect(sockaddr)
+    except TimeoutError as error:
+        sock.close()
+        raise UnsentTimeoutError("the connection was not made in time") from error
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
+class BoundedSocket:
+    """A connected TLS socket whose every blocking step ends by one moment.
+
+    Before each send and each receive the socket timeout is set to the time
+    left until `end`; once nothing is left the step fails with TimeoutError.
+    A peer that sends its status line, its headers or its body one byte at a
+    time therefore cannot hold a call past its deadline (security finding
+    F1, conformance finding 4). `makefile` and the reference count mirror
+    `socket.socket`, so that `http.client` can close the connection while
+    the answer is still being read from it.
+    """
+
+    def __init__(self, sock: ssl.SSLSocket, end: float) -> None:
+        """Wrap a connected socket; `end` is a `time.monotonic` moment."""
+        self._sock = sock
+        self._end = end
+        self._io_refs = 0
+        self._closed = False
+
+    def _arm(self) -> None:
+        """Set the socket timeout to the time left, or fail."""
+        self._sock.settimeout(_left(self._end))
+
+    def sendall(self, data: bytes) -> None:
+        """Send all of `data` by the deadline."""
+        self._arm()
+        self._sock.sendall(data)
+
+    def send(self, data: bytes) -> int:
+        """Send part of `data` by the deadline."""
+        self._arm()
+        return self._sock.send(data)
+
+    def recv_into(self, buffer: Any, nbytes: int = 0, flags: int = 0) -> int:
+        """Receive into a buffer by the deadline."""
+        self._arm()
+        return self._sock.recv_into(buffer, nbytes, flags)
+
+    def makefile(self, mode: str = "rb", *args: Any, **kwargs: Any) -> Any:
+        """Return a buffered reader over this socket (reading only)."""
+        if mode != "rb":
+            raise ValueError("only reading in binary mode is supported")
+        self._io_refs += 1
+        return io.BufferedReader(socket.SocketIO(cast(Any, self), "rb"))
+
+    def fileno(self) -> int:
+        """Return the file descriptor of the wrapped socket."""
+        return self._sock.fileno()
+
+    def _decref_socketios(self) -> None:
+        """Close for real once the last reader and the owner let go."""
+        self._io_refs -= 1
+        if self._closed and self._io_refs <= 0:
+            self._sock.close()
+
+    def close(self) -> None:
+        """Close now, or once the last open reader is closed."""
+        self._closed = True
+        if self._io_refs <= 0:
+            self._sock.close()
+
+
+class BoundedHTTPSConnection(http.client.HTTPSConnection):
+    """An HTTPS connection whose whole exchange ends by one moment.
+
+    `timeout` (the request's share of the deadline) is turned into an end
+    moment when the connection is built. Name resolution is checked against
+    it (`resolve`), the TCP connection and the TLS handshake each get the
+    time left as their timeout (both are bounded as a whole by the socket
+    layer), and the connected socket is a `BoundedSocket`.
+    """
+
+    def __init__(
+        self,
+        host: str,
+        /,
+        *,
+        port: Optional[int] = None,
+        timeout: float = 0.0,
+        source_address: Optional[Tuple[str, int]] = None,
+        blocksize: int = 8192,
+        context: Optional[ssl.SSLContext] = None,
+    ) -> None:
+        """Build the connection; nothing is sent before `connect`.
+
+        `context` is required; it has a default only to keep the signature
+        `urllib` expects of a connection class.
+        """
+        if context is None:
+            raise ValueError("a TLS context is required")
+        super().__init__(host, port, timeout=timeout, context=context)
+        self._tls = context
+        self._end = time.monotonic() + float(timeout)
+
+    def connect(self) -> None:
+        """Resolve, connect and shake hands, each by the end moment."""
+        raw = _connect(self.host, self.port, self._end)
+        try:
+            raw.settimeout(_left(self._end))
+            tls = self._tls.wrap_socket(raw, server_hostname=self.host)
+        except TimeoutError as error:
+            raw.close()
+            raise UnsentTimeoutError(
+                "the TLS handshake was not done in time"
+            ) from error
+        except BaseException:
+            raw.close()
+            raise
+        self.sock = cast(Any, BoundedSocket(tls, self._end))
+
+
+class BoundedHTTPSHandler(urllib.request.HTTPSHandler):
+    """The HTTPS handler of `urllib`, opening `BoundedHTTPSConnection`."""
+
+    def __init__(self, context: ssl.SSLContext) -> None:
+        """Keep the one TLS context of the module."""
+        super().__init__(context=context)
+        self._tls = context
+
+    def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        """Open the request on a bounded connection."""
+        return self.do_open(BoundedHTTPSConnection, req, context=self._tls)
+
+
 def _failure_from(error: BaseException) -> WireFailure:
     """Map a transport exception to the failure kinds of the classifier."""
+    if isinstance(error, UnsentTimeoutError):
+        return WireFailure(FAILURE_TIMEOUT, str(error), False)
     if isinstance(error, ssl.SSLCertVerificationError):
         reason = getattr(error, "verify_message", None) or "verification failed"
         return WireFailure(FAILURE_TLS, f"certificate did not verify: {reason}", False)
@@ -201,7 +408,9 @@ class UrllibWire:
     The opener is assembled by hand instead of with `build_opener`, which
     would add a proxy handler fed from the environment and a redirect
     handler. Without a redirect handler a 3xx answer reaches the default
-    error handler and is returned as an answer, never followed.
+    error handler and is returned as an answer, never followed. The HTTPS
+    handler opens `BoundedHTTPSConnection`, so `timeout` of `send` bounds the
+    whole exchange, not each step of it.
     """
 
     def __init__(self, ca_pem: str) -> None:
@@ -209,7 +418,7 @@ class UrllibWire:
         context = build_tls_context(ca_pem)
         self._opener = urllib.request.OpenerDirector()
         self.handlers: Tuple[urllib.request.BaseHandler, ...] = (
-            urllib.request.HTTPSHandler(context=context),
+            BoundedHTTPSHandler(context),
             urllib.request.HTTPDefaultErrorHandler(),
             urllib.request.HTTPErrorProcessor(),
             urllib.request.UnknownHandler(),
@@ -477,8 +686,9 @@ class Transport:
                     delivered=delivered,
                 )
             started = self._clock()
+            share = remaining - RETURN_MARGIN_SECONDS
             outcome = _within_ceiling(
-                self._wire.send(url, request.method, all_headers, body, remaining)
+                self._wire.send(url, request.method, all_headers, body, share)
             )
             elapsed_ms = int((self._clock() - started) * 1000)
             self._log_attempt(request, outcome, attempt, elapsed_ms)

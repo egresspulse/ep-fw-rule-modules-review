@@ -60,7 +60,6 @@ def test_defaults_of_the_context() -> None:
     assert found.log_setting is None
     assert found.placement_mode == "top"
     assert found.prefix == "EP-"
-    assert found.deadline_seconds == 25.0
 
 
 def test_commit_admin_defaults_to_the_user_of_the_credentials() -> None:
@@ -245,12 +244,8 @@ def test_credentials_that_are_refused(credentials: Dict[str, Any]) -> None:
         {"ca_pem": None},
         {"managed_prefix": ""},
         {"managed_prefix": "EP."},
+        {"deadline_seconds": 25},
         {"deadline_seconds": 0},
-        {"deadline_seconds": -1},
-        {"deadline_seconds": True},
-        {"deadline_seconds": "25"},
-        {"deadline_seconds": float("inf")},
-        {"deadline_seconds": float("nan")},
     ],
 )
 def test_context_values_that_are_refused(changes: Dict[str, Any]) -> None:

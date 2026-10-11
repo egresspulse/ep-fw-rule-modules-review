@@ -244,7 +244,7 @@ def test_slow_failures_end_in_timeout_before_the_budget_is_spent() -> None:
     assert clock.now - start <= 10
     assert sum(clock.sleeps) <= 10
     # Each attempt was given only what was left of the budget.
-    assert wire.timeouts[0] == 10
+    assert wire.timeouts[0] == 10 - transport.RETURN_MARGIN_SECONDS
     assert all(
         later < earlier for earlier, later in zip(wire.timeouts, wire.timeouts[1:])
     )
@@ -332,7 +332,7 @@ def test_opener_has_no_redirect_and_no_proxy_handler(
     built = UrllibWire("unused")
     kinds = {type(handler) for handler in built.handlers}
     assert kinds == {
-        urllib.request.HTTPSHandler,
+        transport.BoundedHTTPSHandler,
         urllib.request.HTTPDefaultErrorHandler,
         urllib.request.HTTPErrorProcessor,
         urllib.request.UnknownHandler,

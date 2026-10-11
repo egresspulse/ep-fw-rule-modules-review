@@ -47,6 +47,7 @@ from palo_alto_panos import (
 from palo_alto_panos import translate as translate_module
 from palo_alto_panos.transport import (
     LOGGER_NAME,
+    RETURN_MARGIN_SECONDS,
     UrllibWire,
     WireFailure,
     WireResponse,
@@ -310,8 +311,8 @@ def test_call_returns_timeout_before_the_budget_is_spent() -> None:
     clock = FakeClock()
     start = clock.now
     wire = ScriptedWire([TIMED_OUT], clock=clock, cost=6.0, repeat_last=True)
-    ctx = make_context(deadline_seconds=20)
-    result = adapter_with(wire, clock).apply_block_rule(ctx, block_payload())
+    ctx = make_context()
+    result = adapter_with(wire, clock, 20).apply_block_rule(ctx, block_payload())
     assert result.succeeded is False
     assert result.error_class == "TIMEOUT"
     assert result.retryable is True
@@ -328,25 +329,23 @@ def test_read_only_call_may_use_the_whole_budget() -> None:
     """No budget is held back where there is nothing to undo."""
     clock = FakeClock()
     wire = ScriptedWire([xml_answer(RUNNING_ABSENT), rest_absent()], clock=clock)
-    adapter_with(wire, clock).verify_status(make_context(deadline_seconds=20), RULE)
-    assert wire.timeouts[0] == 20
+    adapter_with(wire, clock, 20).verify_status(make_context(), RULE)
+    assert wire.timeouts[0] == 20 - RETURN_MARGIN_SECONDS
 
 
 def test_writing_call_holds_back_a_share_for_the_undo() -> None:
     """A.2.8 within A.2.11: a quarter of the budget, at most five seconds."""
     clock = FakeClock()
     wire = ScriptedWire([rest_absent()] * 4 + [rest_error(10, "aborted")], clock=clock)
-    adapter_with(wire, clock).apply_block_rule(
-        make_context(deadline_seconds=20), block_payload()
-    )
-    assert wire.timeouts[0] == 15
+    adapter_with(wire, clock, 20).apply_block_rule(make_context(), block_payload())
+    assert wire.timeouts[0] == 15 - RETURN_MARGIN_SECONDS
     long_wire = ScriptedWire(
         [rest_absent()] * 4 + [rest_error(10, "aborted")], clock=clock
     )
-    adapter_with(long_wire, clock).apply_block_rule(
-        make_context(deadline_seconds=100), block_payload()
+    adapter_with(long_wire, clock, 100).apply_block_rule(
+        make_context(), block_payload()
     )
-    assert long_wire.timeouts[0] == 95
+    assert long_wire.timeouts[0] == 95 - RETURN_MARGIN_SECONDS
 
 
 def test_job_still_running_at_the_end_of_the_budget_is_activating() -> None:
@@ -1390,12 +1389,12 @@ def test_no_vendor_answer_makes_a_method_raise(answer: WireResponse) -> None:
     Each answer is served to every request of every method. The only
     exception allowed is the one `list_managed_rules` is defined to raise.
     """
-    ctx = make_context(deadline_seconds=30)
+    ctx = make_context()
 
     def fresh() -> PaloAltoPanosAdapter:
         clock = FakeClock()
         return adapter_with(
-            ScriptedWire([answer], clock=clock, repeat_last=True), clock
+            ScriptedWire([answer], clock=clock, repeat_last=True), clock, 30
         )
 
     results = [

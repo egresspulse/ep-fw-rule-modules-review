@@ -5,7 +5,7 @@ handshakes and without any other machine: the server runs in this process
 on 127.0.0.1 and its certificate is made by the `openssl` command when the
 tests start. The private key exists only in a temporary directory under the
 module's own folder and is deleted when the tests end. Without an `openssl`
-command the tests are skipped.
+command the tests fail with a clear message; they are never skipped.
 
 The server thread belongs to the test; the module itself starts no thread.
 """
@@ -13,53 +13,17 @@ The server thread belongs to the test; the module itself starts no thread.
 from __future__ import annotations
 
 import http.server
-import shutil
 import socket
 import ssl
-import subprocess
-import tempfile
 import threading
 from pathlib import Path
-from typing import Iterator, List, Tuple
+from typing import Iterator, List
 
 import pytest
 
+from loopback import make_certificate, scratch_folder
+
 from palo_alto_panos.transport import UrllibWire, WireFailure, WireResponse
-
-OPENSSL = shutil.which("openssl")
-pytestmark = pytest.mark.skipif(OPENSSL is None, reason="no openssl command found")
-
-SCRATCH_PARENT = Path(__file__).resolve().parents[2] / ".test-tmp"
-
-
-def make_certificate(folder: Path, name: str) -> Tuple[Path, Path]:
-    """Create a throwaway self-signed certificate for `localhost`."""
-    key, cert = folder / f"{name}.key", folder / f"{name}.pem"
-    subprocess.run(
-        [
-            str(OPENSSL),
-            "req",
-            "-x509",
-            "-newkey",
-            "ec",
-            "-pkeyopt",
-            "ec_paramgen_curve:prime256v1",
-            "-nodes",
-            "-keyout",
-            str(key),
-            "-out",
-            str(cert),
-            "-days",
-            "2",
-            "-subj",
-            "/CN=localhost",
-            "-addext",
-            "subjectAltName=DNS:localhost",
-        ],
-        check=True,
-        capture_output=True,
-    )
-    return key, cert
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -117,17 +81,13 @@ class Lab:
 
 def start_lab(highest: ssl.TLSVersion) -> Iterator[Lab]:
     """Run a loopback server for one test and clean up after it."""
-    SCRATCH_PARENT.mkdir(exist_ok=True)
-    folder = Path(tempfile.mkdtemp(dir=SCRATCH_PARENT))
-    Handler.seen = []
-    lab = Lab(folder, highest)
-    try:
-        yield lab
-    finally:
-        lab.stop()
-        shutil.rmtree(folder, ignore_errors=True)
-        if not any(SCRATCH_PARENT.iterdir()):
-            SCRATCH_PARENT.rmdir()
+    for folder in scratch_folder():
+        Handler.seen = []
+        lab = Lab(folder, highest)
+        try:
+            yield lab
+        finally:
+            lab.stop()
 
 
 @pytest.fixture()

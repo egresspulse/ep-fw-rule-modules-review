@@ -62,7 +62,6 @@ def make_context(**changes: Any) -> Context:
         "credentials": {"kind": "api_key", "api_key": FAKE_API_KEY},
         "ca_pem": FAKE_CA_PEM,
         "managed_prefix": "EP-",
-        "deadline_seconds": 25,
         "placement": {"mode": "top"},
         "vendor_options": {"rest_version": "v11.1", "commit_admin": FAKE_USER},
     }
@@ -331,7 +330,9 @@ class ReplayWire:
         return [(method, url[len(BASE_URL) :]) for method, url, _, _ in self.sent]
 
 
-def adapter_with(wire: Any, clock: Optional[FakeClock] = None) -> PaloAltoPanosAdapter:
+def adapter_with(
+    wire: Any, clock: Optional[FakeClock] = None, deadline_seconds: float = 25.0
+) -> PaloAltoPanosAdapter:
     """Return an adapter bound to a test wire and a fake clock.
 
     The jitter always draws the upper bound, so a test sees the longest
@@ -340,6 +341,7 @@ def adapter_with(wire: Any, clock: Optional[FakeClock] = None) -> PaloAltoPanosA
     clock = clock or FakeClock()
     return PaloAltoPanosAdapter(
         lambda ca_pem: wire,
+        deadline_seconds=deadline_seconds,
         clock=clock,
         sleep=clock.sleep,
         jitter=lambda low, high: high,

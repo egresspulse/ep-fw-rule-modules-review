@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import ipaddress
 import json
-import math
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
@@ -115,7 +114,6 @@ class Settings:
     base_url: str
     ca_pem: str = field(repr=False)
     prefix: str
-    deadline_seconds: float
     credential_kind: str
     api_key: Optional[str] = field(repr=False)
     username: Optional[str]
@@ -279,20 +277,6 @@ def _zones(value: Any, what: str) -> Tuple[str, ...]:
     return tuple(_text(item, f"{what} entry", limit=63) for item in value)
 
 
-def _deadline(value: Any) -> float:
-    """Require a positive, finite number of seconds."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValidationFailure("deadline_seconds must be a number")
-    try:
-        seconds = float(value)
-    except OverflowError as error:
-        # Security finding F3: an integer too large for a float.
-        raise ValidationFailure("deadline_seconds is out of range") from error
-    if not math.isfinite(seconds) or seconds <= 0:
-        raise ValidationFailure("deadline_seconds must be positive and finite")
-    return seconds
-
-
 def _credentials(
     ctx: Context,
 ) -> Tuple[str, Optional[str], Optional[str], Optional[str]]:
@@ -324,6 +308,11 @@ def settings_from_context(ctx: Context) -> Settings:
             `vendor_options` is refused (A.5), as is `placement.mode =
             container`, which this vendor does not have (section 1.2).
     """
+    if ctx.unknown_fields:
+        # A.5, A.6: a field the contract does not name is VALIDATION. The
+        # names are reported; their values are not, as one may be a secret.
+        names = ", ".join(ctx.unknown_fields)
+        raise ValidationFailure(f"unknown context field: {names}")
     if ctx.vendor != VENDOR_TAG:
         raise ValidationFailure(f"vendor must be {VENDOR_TAG}")
     base_url = _base_url(ctx.mgmt_url)
@@ -368,7 +357,6 @@ def settings_from_context(ctx: Context) -> Settings:
         base_url=base_url,
         ca_pem=ctx.ca_pem,
         prefix=prefix,
-        deadline_seconds=_deadline(ctx.deadline_seconds),
         credential_kind=kind,
         api_key=api_key,
         username=username,

@@ -28,6 +28,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import math
 import secrets
 import ssl
 import time
@@ -104,6 +105,9 @@ from .transport import (
     UrllibWire,
     Wire,
 )
+
+# The hard bound on one call when the Client sets none (OD-DEADLINE).
+DEFAULT_DEADLINE_SECONDS = 30.0
 
 # The releases the statement of work names as supported (section 1.1).
 SUPPORTED_VERSIONS = ("11.1", "11.2", "12.1")
@@ -187,6 +191,7 @@ class PaloAltoPanosAdapter:
         self,
         wire_factory: Optional[WireFactory] = None,
         *,
+        deadline_seconds: float = DEFAULT_DEADLINE_SECONDS,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         jitter: Optional[Callable[[float, float], float]] = None,
@@ -196,11 +201,17 @@ class PaloAltoPanosAdapter:
         Parameters:
             wire_factory: builds the network seam from a CA bundle; tests
                 pass one that replays recorded exchanges.
+            deadline_seconds: the hard bound on every call of this adapter,
+                from entry to return, counting name resolution, connection,
+                handshake, every slow read, every wait and every undo step
+                (A.2.11, OD-DEADLINE). Set by the Client at integration;
+                no context can lengthen it.
             clock: a monotonic clock, injected so tests control time.
             sleep: waits between retries and job reads.
             jitter: draws a wait between two bounds; the default uses the
                 operating system's random source.
         """
+        self._deadline_seconds = _positive_seconds(deadline_seconds, "deadline_seconds")
         self._wire_factory: WireFactory = wire_factory or UrllibWire
         self._clock = clock
         self._sleep = sleep
@@ -488,7 +499,7 @@ class PaloAltoPanosAdapter:
             return _refused(call_id, refused.detail)
         except ssl.SSLError:
             return _refused(call_id, "ca_pem holds no certificate that can be loaded")
-        seconds = settings.deadline_seconds
+        seconds = self._deadline_seconds
         held_back = min(seconds * CLEANUP_SHARE, CLEANUP_CAP_SECONDS) if reserve else 0
         overall = Deadline(self._clock, seconds)
         secret_values = settings.secrets()
@@ -1323,6 +1334,20 @@ def _returned(value: _Returned, call: _Call) -> _Returned:
         }
         return cast(_Returned, dataclasses.replace(value, **changes))
     return value
+
+
+def _positive_seconds(value: float, name: str) -> float:
+    """Check a duration given to the constructor: positive and finite.
+
+    A wrong constructor argument is a programming error of the integration,
+    raised at once, never a result of a call.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{name} must be a number of seconds")
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError(f"{name} must be positive and finite")
+    return seconds
 
 
 def _outcome(result: RuleResult) -> Dict[str, Any]:

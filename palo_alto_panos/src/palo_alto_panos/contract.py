@@ -9,7 +9,7 @@ specific to one firewall vendor and nothing here performs input or output.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, List, Mapping, Optional, Protocol
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Protocol, Tuple
 
 VENDOR_TAG = "palo_alto_panos"
 
@@ -99,14 +99,34 @@ class Placement:
     container: Optional[str] = None
 
 
+# The keys A.5 names, at each level of the context object.
+CONTEXT_KEYS = frozenset(
+    {
+        "vendor",
+        "mgmt_url",
+        "credentials",
+        "ca_pem",
+        "managed_prefix",
+        "request_id",
+        "placement",
+        "vendor_options",
+    }
+)
+CREDENTIAL_KEYS = frozenset({"kind", "api_key", "token", "username", "password"})
+PLACEMENT_KEYS = frozenset({"mode", "anchor", "container"})
+
+
 @dataclass(frozen=True)
 class Context:
     """The connection context of A.5.
 
-    `request_id` is an addition to A.5: the methods that take no payload
-    (remove, verify, list, health, activate) have no other way to receive the
-    correlation id that A.8 requires in every log line. When it is absent the
-    module generates one per call.
+    `request_id` serves the methods that take no payload (A.5); when neither
+    the payload nor the context carries one, the module generates one.
+
+    `unknown_fields` lists, by name only, every key of the JSON object that
+    A.5 does not name, `deadline_seconds` included: the deadline is set when
+    the adapter is built (OD-DEADLINE). The adapter returns `VALIDATION` for
+    a context that carries any of them.
     """
 
     vendor: str
@@ -114,10 +134,10 @@ class Context:
     credentials: Credentials
     ca_pem: str = field(repr=False)
     managed_prefix: str = "EP-"
-    deadline_seconds: float = 25.0
     placement: Placement = field(default_factory=Placement)
     vendor_options: Dict[str, Any] = field(default_factory=dict)
     request_id: Optional[str] = None
+    unknown_fields: Tuple[str, ...] = ()
 
     @staticmethod
     def from_mapping(data: Mapping[str, Any]) -> "Context":
@@ -142,6 +162,9 @@ class Context:
         raw_options = data.get("vendor_options", {})
         if not isinstance(raw_options, Mapping):
             raise ContextError("vendor_options must be an object")
+        unknown = _unknown(data, CONTEXT_KEYS, "")
+        unknown += _unknown(raw_credentials, CREDENTIAL_KEYS, "credentials.")
+        unknown += _unknown(raw_placement, PLACEMENT_KEYS, "placement.")
         return Context(
             vendor=data["vendor"],
             mgmt_url=data["mgmt_url"],
@@ -154,7 +177,6 @@ class Context:
             ),
             ca_pem=data["ca_pem"],
             managed_prefix=data.get("managed_prefix", "EP-"),
-            deadline_seconds=data.get("deadline_seconds", 25.0),
             placement=Placement(
                 mode=raw_placement.get("mode", "top"),
                 anchor=raw_placement.get("anchor"),
@@ -162,7 +184,15 @@ class Context:
             ),
             vendor_options=dict(raw_options),
             request_id=data.get("request_id"),
+            unknown_fields=unknown,
         )
+
+
+def _unknown(
+    data: Mapping[str, Any], known: FrozenSet[str], where: str
+) -> Tuple[str, ...]:
+    """Return the names of the keys of `data` that `known` does not hold."""
+    return tuple(sorted(f"{where}{key}" for key in data if key not in known))
 
 
 @dataclass(frozen=True)
