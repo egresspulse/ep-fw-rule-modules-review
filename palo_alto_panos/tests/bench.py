@@ -927,20 +927,29 @@ class Bench:
 
 
 def strip_run(text: str, prefix: str) -> str:
-    """Remove every entry and member of a run from an exported config (P13).
+    """Remove every whole entry of a run from an exported config (P13).
 
+    Only an `entry` whose name begins with the run prefix goes; a member
+    that names a run object inside another entry stays, and then the prefix
+    is still in the text and the comparison fails (conformance C11: a run
+    object added to a rule outside the run is a change outside the run).
     What remains is the configuration outside the run, in a canonical form:
     two exports taken before and after the run must give the same text.
+
+    Raises:
+        BenchError: the prefix still appears after the run's entries went.
     """
     root = ET.fromstring(text)  # nosec B314 - our own serialisation of xmlapi
     for parent in list(root.iter()):
         for child in list(parent):
             name = child.get("name") or ""
-            member = (child.text or "") if child.tag == "member" else ""
-            if name.startswith(prefix) or member.startswith(prefix):
+            if child.tag == "entry" and name.startswith(prefix):
                 parent.remove(child)
     for element in root.iter():
         element.tail = None
         if element.text is not None and not element.text.strip():
             element.text = None
-    return ET.tostring(root, encoding="unicode")
+    kept = ET.tostring(root, encoding="unicode")
+    if prefix in kept:
+        raise BenchError("a name of the run is used outside the run's own entries")
+    return kept

@@ -427,11 +427,37 @@ def test_strip_run_leaves_only_what_is_outside_the_run() -> None:
     )
     changed = before.replace("allow</action>", "deny</action>")
     assert strip_run(before, PREFIX) != strip_run(changed, PREFIX)
-    stripped = strip_run(during, PREFIX)
-    assert PREFIX not in stripped
-    assert strip_run(during, PREFIX).replace("<source />", "") == strip_run(
-        before, PREFIX
-    )
+    alone = during.replace(f"<source><member>{PREFIX}-src</member></source>", "")
+    assert strip_run(alone, PREFIX) == strip_run(before, PREFIX)
+    # C11: a run object added to a rule outside the run is such a change.
+    with pytest.raises(BenchError, match="outside the run"):
+        strip_run(during, PREFIX)
+
+
+def test_p13_fails_when_a_run_object_joins_a_rule_outside_the_run(
+    lab: Bench,
+) -> None:
+    """C11: the run's source object added to lab-allow-outbound fails P13."""
+    fw = lab.recorder.inner
+    assert isinstance(fw, FakeFirewall)
+    original = lab.adapter.apply_block_rule
+
+    def apply_and_join(ctx, payload):  # type: ignore[no-untyped-def]
+        """Apply, then add the run's object to a rule outside the run."""
+        result = original(ctx, payload)
+        rule = fw.running.rule("lab-allow-outbound")
+        assert rule is not None
+        rule["source"] = {"member": [payload["source"]["object_name"]]}
+        return result
+
+    lab.adapter.apply_block_rule = apply_and_join  # type: ignore[method-assign]
+    try:
+        with pytest.raises(BenchError, match="outside the run"):
+            scenarios.p13_scope(lab)
+    finally:
+        rule = fw.running.rule("lab-allow-outbound")
+        assert rule is not None
+        rule["source"] = {"member": ["any"]}
 
 
 def test_recording_wire_passes_answers_through() -> None:
