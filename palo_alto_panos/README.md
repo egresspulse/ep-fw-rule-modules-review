@@ -119,6 +119,7 @@ The commit is always `type=commit&action=partial&cmd=<commit><partial><admin><me
 - **Names.** Letters, digits, spaces, hyphens, underscores; 63 characters (V1.10).
 - **Lists.** `list_managed_rules` reads the candidate configuration (the REST API's view).
 - **Tags** of the payload are validated and not written (section 1.4); `ttl_seconds` goes into the rule description.
+- **No Panorama-pushed rules.** The target firewall must not receive security rules pushed from Panorama. The module reads the firewall's own rulebase only; pushed pre-rules are not read, so an allow pre-rule above the block would not be reported as a conflict (conformance C7).
 - **Out of scope:** everything section 1.7 lists, Panorama first.
 
 ## Tests
