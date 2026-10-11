@@ -370,18 +370,18 @@ def test_read_only_call_may_use_the_whole_budget() -> None:
 
 
 def test_writing_call_holds_back_a_share_for_the_undo() -> None:
-    """A.2.8 within A.2.11: a quarter of the budget, at most five seconds."""
+    """OD-UNDO-BUDGET: a writing call keeps 20 percent of its deadline."""
     clock = FakeClock()
     wire = ScriptedWire([rest_absent()] * 4 + [rest_error(10, "aborted")], clock=clock)
     adapter_with(wire, clock, 20).apply_block_rule(make_context(), block_payload())
-    assert wire.timeouts[0] == 15 - RETURN_MARGIN_SECONDS
+    assert wire.timeouts[0] == 16 - RETURN_MARGIN_SECONDS
     long_wire = ScriptedWire(
         [rest_absent()] * 4 + [rest_error(10, "aborted")], clock=clock
     )
     adapter_with(long_wire, clock, 100).apply_block_rule(
         make_context(), block_payload()
     )
-    assert long_wire.timeouts[0] == 95 - RETURN_MARGIN_SECONDS
+    assert long_wire.timeouts[0] == 80 - RETURN_MARGIN_SECONDS
 
 
 def test_job_still_running_at_the_end_of_the_budget_is_activating() -> None:

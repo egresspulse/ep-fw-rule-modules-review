@@ -147,8 +147,9 @@ Step = Union[WireOutcome, Callable[[], WireOutcome]]
 class ScriptedWire:
     """Answer requests from a list and remember what was sent.
 
-    `cost` seconds pass on the clock for every request, which lets a test
-    spend a deadline budget without waiting.
+    `cost` seconds pass on the clock for every request, at most its timeout
+    as a real wire would, which lets a test spend a deadline budget without
+    waiting.
     """
 
     def __init__(
@@ -177,7 +178,8 @@ class ScriptedWire:
         self.sent.append((method, url, dict(headers), body))
         self.timeouts.append(timeout)
         if self._clock is not None:
-            self._clock.now += self._cost
+            # A real wire never takes longer than its timeout (OD-DEADLINE).
+            self._clock.now += min(self._cost, max(timeout, 0.0))
         if not self.steps:
             raise AssertionError(f"unexpected request: {method} {url}")
         step = self.steps[0] if self._repeat_last and len(self.steps) == 1 else None

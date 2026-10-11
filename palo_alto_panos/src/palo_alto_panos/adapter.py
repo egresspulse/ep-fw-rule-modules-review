@@ -124,10 +124,10 @@ DEFAULT_DEADLINE_SECONDS = 30.0
 # The releases the statement of work names as supported (section 1.1).
 SUPPORTED_VERSIONS = ("11.1", "11.2", "12.1")
 
-# Part of every budget is held back so that a call that fails late can still
-# undo what it staged (A.2.8) before the budget ends (A.2.11).
-CLEANUP_SHARE = 0.25
-CLEANUP_CAP_SECONDS = 5.0
+# OD-UNDO-BUDGET: the share of the deadline every writing call keeps for its
+# undo steps when the Client sets none. The forward steps stop when only this
+# share is left (A.2.8 within A.2.11).
+DEFAULT_UNDO_SHARE = 0.2
 
 # The wait between two reads of a commit job. A choice of the module.
 JOB_POLL_SECONDS = 2.0
@@ -230,6 +230,7 @@ class PaloAltoPanosAdapter:
         wire_factory: Optional[WireFactory] = None,
         *,
         deadline_seconds: float = DEFAULT_DEADLINE_SECONDS,
+        undo_share: float = DEFAULT_UNDO_SHARE,
         address_allow_list: Sequence[str] = (),
         resolver: Optional[Resolver] = None,
         clock: Callable[[], float] = time.monotonic,
@@ -246,6 +247,11 @@ class PaloAltoPanosAdapter:
                 handshake, every slow read, every wait and every undo step
                 (A.2.11, OD-DEADLINE). Set by the Client at integration;
                 no context can lengthen it.
+            undo_share: the share of the deadline that every call that
+                writes keeps for its undo steps, between 0 and 1, default
+                0.2 (OD-UNDO-BUDGET). The forward steps stop when only this
+                share is left; what the undo cannot finish is named in
+                `error_detail` and `created_objects`.
             address_allow_list: the networks (CIDR text, for example
                 "10.20.0.0/16") the address of `mgmt_url` must fall in
                 (OD-ADDR). Empty allows every address the fixed rule does
@@ -262,6 +268,7 @@ class PaloAltoPanosAdapter:
                 operating system's random source.
         """
         self._deadline_seconds = _positive_seconds(deadline_seconds, "deadline_seconds")
+        self._undo_share = _share(undo_share, "undo_share")
         self._wire_factory: WireFactory = wire_factory or UrllibWire
         self._allow = tuple(
             ipaddress.ip_network(entry, strict=False) for entry in address_allow_list
@@ -610,7 +617,7 @@ class PaloAltoPanosAdapter:
         except ValidationFailure as refused:
             return _refused(call_id, refused.detail)
         seconds = self._deadline_seconds
-        held_back = min(seconds * CLEANUP_SHARE, CLEANUP_CAP_SECONDS) if reserve else 0
+        held_back = seconds * self._undo_share if reserve else 0.0
         overall = Deadline(self._clock, seconds)
         secret_values = settings.secrets()
         call = _Call(
@@ -664,7 +671,9 @@ class PaloAltoPanosAdapter:
         kept = (STATE_IN_FORCE_UNPROVEN, STATE_ACTIVATING)
         if not call.keep_staged and failure.state not in kept:
             left = self._undo_all(call)
-            created = [name for name in created if name in left]
+            # OD-UNDO-BUDGET: whatever could not be undone, rule or object,
+            # is named in both places.
+            created = left
             if left:
                 detail = f"{detail}; not undone: {', '.join(left)}"
         return RuleResult(
@@ -1768,6 +1777,16 @@ def _provider_positions(
         _Position(plan.deny.name, traffic, exempt_above=plan.pass_rule_name),
         _Position(plan.pass_rule_name, ahead_of=plan.deny.name),
     ]
+
+
+def _share(value: float, name: str) -> float:
+    """Check a share given to the constructor: more than 0, less than 1."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{name} must be a number")
+    share = float(value)
+    if not 0.0 < share < 1.0:
+        raise ValueError(f"{name} must be more than 0 and less than 1")
+    return share
 
 
 def _positive_seconds(value: float, name: str) -> float:
