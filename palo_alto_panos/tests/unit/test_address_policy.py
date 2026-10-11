@@ -11,6 +11,7 @@ certificate against the host name.
 
 from __future__ import annotations
 
+import ipaddress
 from pathlib import Path
 from typing import Any, Iterator, List, Sequence
 
@@ -24,6 +25,7 @@ from support import (
 )
 
 from palo_alto_panos import PaloAltoPanosAdapter, transport
+from palo_alto_panos.adapter import fixed_rule_refusal
 from palo_alto_panos.transport import UrllibWire, WireResponse
 
 SYSTEM_INFO = xml_answer(
@@ -216,3 +218,31 @@ def test_loopback_service_is_never_contacted_through_the_real_adapter(
         server.stop()
     assert result.error_class == "VALIDATION"
     assert server.connections == 0
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "::127.0.0.1",
+        "::169.254.169.254",
+        "::224.0.0.1",
+        "2002:7f00:1::1",
+        "2002:a9fe:a9fe::",
+        "64:ff9b::127.0.0.1",
+        "64:ff9b::a9fe:a9fe",
+        "64:ff9b::e000:1",
+    ],
+)
+def test_ipv6_forms_carrying_a_refused_ipv4_address_are_refused(address: str) -> None:
+    """S-I1: IPv4-compatible, 6to4 and NAT64 forms of refused addresses."""
+    refusal = fixed_rule_refusal(ipaddress.ip_address(address))
+    assert refusal is not None, address
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["::198.51.100.7", "2002:c633:6407::1", "64:ff9b::c633:6407", "2001:db8::1"],
+)
+def test_ipv6_forms_carrying_an_allowed_address_are_not_refused(address: str) -> None:
+    """S-I1: no blanket refusal of reserved ranges."""
+    assert fixed_rule_refusal(ipaddress.ip_address(address)) is None

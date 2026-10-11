@@ -2007,11 +2007,14 @@ def fixed_rule_refusal(address: IpAddress) -> Optional[str]:
     """Return why the fixed rule of OD-ADDR refuses an address, or None.
 
     Loopback, link-local, unspecified and multicast addresses are refused,
-    also when written as an IPv4 address mapped into IPv6.
+    also when an IPv6 address carries such an IPv4 address: mapped
+    (::ffff:a.b.c.d), IPv4-compatible (::a.b.c.d), 6to4 (2002::/16) or the
+    NAT64 well-known prefix (64:ff9b::/96) (security item S-I1). Nothing
+    else is refused here; the allow-list of the adapter does the rest.
     """
     candidates: List[IpAddress] = [address]
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
-        candidates.append(address.ipv4_mapped)
+    if isinstance(address, ipaddress.IPv6Address):
+        candidates.extend(_embedded_ipv4(address))
     for candidate in candidates:
         if candidate.is_loopback:
             return "it is a loopback address"
@@ -2022,6 +2025,23 @@ def fixed_rule_refusal(address: IpAddress) -> Optional[str]:
         if candidate.is_multicast:
             return "it is a multicast address"
     return None
+
+
+_IPV4_COMPATIBLE = ipaddress.ip_network("::/96")
+_NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _embedded_ipv4(address: ipaddress.IPv6Address) -> List[IpAddress]:
+    """Return the IPv4 addresses an IPv6 address carries, by its prefix."""
+    found: List[IpAddress] = []
+    low = ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
+    if address.ipv4_mapped is not None:
+        found.append(address.ipv4_mapped)
+    if address.sixtofour is not None:
+        found.append(address.sixtofour)
+    if address in _IPV4_COMPATIBLE or address in _NAT64_WELL_KNOWN:
+        found.append(low)
+    return found
 
 
 def _system_resolver(host: str, port: int, seconds_left: float) -> List[str]:
