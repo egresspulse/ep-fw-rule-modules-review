@@ -563,7 +563,7 @@ def _swallow(call: Callable[[], Any]) -> Any:
 
 def record(scenario: Scenario) -> Dict[str, Any]:
     """Run one scenario against a fresh fake firewall; return the file."""
-    fw = FakeFirewall(role="wide")
+    fw = FakeFirewall()
     scenario.setup(fw)
     recorder = Recorder(fw)
     adapter = adapter_with(recorder, scenario.clock)

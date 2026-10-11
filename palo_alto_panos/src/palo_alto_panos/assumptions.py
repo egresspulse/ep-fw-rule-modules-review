@@ -69,50 +69,86 @@ def service_fields(protocol: str, port: int) -> Dict[str, object]:
 # ---------------------------------------------------------------------------
 # V1.4  The call that reads a rule from the running configuration.
 # ---------------------------------------------------------------------------
-# Assumed: the XML API request "type=config, action=show" with the xpath of
-# the rule returns the rule from the running configuration, and answers with
-# an `entry` element named after the rule when the rule is present.
-# Source: the vendor's configuration API page lists "action=show" for the
-# active configuration and "action=get" for the candidate configuration; it
-# shows no request, no xpath and no answer. The xpath below follows the one
-# vendor example of a device xpath ("/config/devices/entry[@name=
-# 'localhost.localdomain']/...") and is otherwise a guess.
-# Consequence if it holds: the administrator role needs the XML API feature
-# "Configuration", which the statement of work does not grant (see
-# docs/sow-findings.md and docs/admin-role.md).
+# VERIFIED on PAN-OS 11.1.15, 2026-10-09 (fact sheet v2, item 11; device
+# facts, result-narrow.txt): the operational command "show config running"
+# with an xpath returns one rule of the running configuration under the
+# narrow role (XML API `commit` and `op` only). The xpath has no leading
+# "/config/" and names the device "localhost.localdomain".
+# CONTRADICTED on the same device: the pilot's request "type=config,
+# action=show" with "/config/..." is refused under the narrow role with HTTP
+# 403 "API Error: Type [config] not authorized for user role." The module
+# never sends a request of type "config" (decision D1).
 RUNNING_DEVICE_NAME = "localhost.localdomain"
+OP_RUNNING_READ = (
+    "<show><config><running><xpath>{xpath}</xpath></running></config></show>"
+)
+
+
+def rules_node_xpath(vsys: str) -> str:
+    """Return RULES of section 1.3: the security rulebase node of a vsys.
+
+    The caller has already confirmed that `vsys` holds only characters that
+    need no quoting inside an xpath literal or an XML command.
+    """
+    return (
+        f"devices/entry[@name='{RUNNING_DEVICE_NAME}']/vsys/entry[@name='{vsys}']"
+        "/rulebase/security/rules"
+    )
 
 
 def running_rule_query(vsys: str, rule_name: str) -> Tuple[Tuple[str, str], ...]:
-    """Return the XML API query that reads one rule as it is in force (V1.4).
+    """Return the query that reads one rule as it is in force (V1.4).
 
     The caller has already confirmed that both names hold only characters
-    that need no quoting inside an xpath literal.
+    that need no quoting inside an xpath literal or an XML command.
     """
-    xpath = (
-        f"/config/devices/entry[@name='{RUNNING_DEVICE_NAME}']"
-        f"/vsys/entry[@name='{vsys}']"
-        f"/rulebase/security/rules/entry[@name='{rule_name}']"
+    xpath = f"{rules_node_xpath(vsys)}/entry[@name='{rule_name}']"
+    return (("type", "op"), ("cmd", OP_RUNNING_READ.format(xpath=xpath)))
+
+
+def rules_node_query(vsys: str) -> Tuple[Tuple[str, str], ...]:
+    """Return the query that reads the rulebase node in force (V1.4, V1.16)."""
+    return (
+        ("type", "op"),
+        ("cmd", OP_RUNNING_READ.format(xpath=rules_node_xpath(vsys))),
     )
-    return (("type", "config"), ("action", "show"), ("xpath", xpath))
 
 
-# Assumed: the answer holds the rule as an `entry` element whose children
-# carry the same names as the keys of the REST rule body, each with `member`
-# elements. Source: none for this request; the names are those of the
-# vendor's REST rule example.
+# NOT VERIFIED: where the fields of an XML API request travel. The module
+# sends `type`, `action` and `cmd` in the query string of a POST to /api/,
+# with the key in the header X-PAN-KEY. The fact sheet v2 states that in the
+# lab the fields were sent in the form body; the lab files do not record the
+# request form (section 1.3). Setting this to False sends them in the form
+# body instead; the acceptance suite records which form the device takes.
+XML_API_FIELDS_IN_QUERY = True
+
+# Assumed: a rule as the running configuration holds it is an `entry` element
+# whose children carry the same names as the keys of the REST rule body, each
+# list with `member` elements (the lab configuration export shows this shape,
+# device-facts/palo-alto-lab-2026-10-09/lab-config.sanitized.xml; the answer
+# of the operational read itself was not recorded beyond its size).
 RUNNING_ENTRY_TAG = "entry"
 RUNNING_MEMBER_TAG = "member"
-RUNNING_SOURCE_TAG = "source"
-RUNNING_DESTINATION_TAG = "destination"
-RUNNING_SERVICE_TAG = "service"
 
-# Assumed: when the rule is not in the running configuration the answer is
-# either a success without an `entry`, or an error whose code or text is one
-# of these. Source: the vendor's error code table names 7 "Object not
-# present" and 13 "Object not found"; the text is a guess.
-RUNNING_ABSENT_CODES = ("7", "13")
-RUNNING_ABSENT_TEXT_MARKERS = ("no such node", "object not present")
+# VERIFIED on PAN-OS 11.1.15, 2026-10-09: a rule that does not exist and a
+# path that is wrong both answer HTTP 200, status "error", the text "No such
+# node" and no code (72 bytes). The text therefore never proves absence; it
+# only sends the module to the read of the rulebase node.
+NO_SUCH_NODE_TEXT = "no such node"
+
+# ---------------------------------------------------------------------------
+# V1.16  The read of the rulebase node, and an empty rulebase.
+# ---------------------------------------------------------------------------
+# Stated in the lab notes, not among the measured requests: the read of the
+# rulebase node succeeds and lists the rule names. Assumed: its answer holds
+# a `rules` element under `result` whose `entry` children are the rules in
+# force, in rulebase order (the order of evaluation; see docs/sow-findings.md
+# for why the module takes the order from here). An answer of success without
+# a `rules` element proves nothing and is VENDOR_ERROR. What the node answers
+# when the rulebase holds no rule, and whether "No such node" on it means a
+# missing virtual system or an empty rulebase, is open: the module reads
+# "No such node" on the node as a fault (never as absence).
+RULES_NODE_PATH = "./result/rules"
 
 # ---------------------------------------------------------------------------
 # V1.5  The answers when another administrator holds a lock.
@@ -216,13 +252,10 @@ SYSTEM_INFO_VERSION = "sw-version"
 # ---------------------------------------------------------------------------
 # Paging of a REST list. Assumed: "limit" and "offset" page a list call.
 # Source: none; the vendor's method table documents name, location and
-# output-format only. The module uses them for the health check (a page of
-# one, statement of work section 1.2) and to continue a list whose first
-# answer reports more entries than it holds. Setting the page size to None
-# makes the health check send the documented list call without a page size.
+# output-format only. The module uses them to continue a list whose first
+# answer reports more entries than it holds. (V1.14 asks the lab.)
 LIST_LIMIT_PARAM = "limit"
 LIST_OFFSET_PARAM = "offset"
-HEALTH_LIST_PAGE_SIZE: Optional[int] = 1
 
 # The "ip-netmask" key in a create request. Assumed to be accepted on create
 # as it is returned on read. Source: the vendor shows the key in a read

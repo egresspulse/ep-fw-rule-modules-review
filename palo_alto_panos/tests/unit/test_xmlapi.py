@@ -190,12 +190,33 @@ def test_job_and_read_requests() -> None:
     assert jobs == {"type": "op", "cmd": "<show><jobs><all></all></jobs></show>"}
     info = dict(xmlapi.system_info_request().query)
     assert info == {"type": "op", "cmd": "<show><system><info></info></system></show>"}
+
+
+RULES = (
+    "devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']"
+    "/rulebase/security/rules"
+)
+
+
+def test_running_reads_are_operational_commands_without_config_prefix() -> None:
+    """Decision D1, V1.4 VERIFIED: `type=op`, `show config running`, no /config/.
+
+    Conformance finding 6: the pilot sent `type=config&action=show`, which
+    the narrow role is refused with HTTP 403.
+    """
     running = dict(xmlapi.running_rule_request("vsys1", "EP-r").query)
     assert running == {
-        "type": "config",
-        "action": "show",
-        "xpath": "/config/devices/entry[@name='localhost.localdomain']/vsys/"
-        "entry[@name='vsys1']/rulebase/security/rules/entry[@name='EP-r']",
+        "type": "op",
+        "cmd": "<show><config><running><xpath>"
+        + RULES
+        + "/entry[@name='EP-r']</xpath></running></config></show>",
+    }
+    node = dict(xmlapi.rules_node_request("vsys1").query)
+    assert node == {
+        "type": "op",
+        "cmd": "<show><config><running><xpath>"
+        + RULES
+        + "</xpath></running></config></show>",
     }
 
 
@@ -259,15 +280,30 @@ def test_running_rule_parsing() -> None:
     assert xmlapi.parse_running_rule(answer, "EP-other") is None
 
 
-def test_running_rule_absent_markers() -> None:
-    """V1.4 (assumed): the answers that mean "not in force"."""
+def test_no_such_node_is_recognised_and_never_read_as_absence() -> None:
+    """V1.4: "No such node" is the answer to a missing rule and a wrong path."""
     by_text = parse_answer(
         b"<response status='error'><msg><line>No such node</line></msg></response>"
     )
     by_code = parse_answer(b"<response status='error' code='7'/>")
-    other = parse_answer(
-        b"<response status='error' code='17'><msg>Invalid command</msg></response>"
+    assert xmlapi.no_such_node(by_text) is True
+    assert xmlapi.no_such_node(by_code) is False
+    assert not hasattr(xmlapi, "running_rule_absent")
+
+
+def test_rules_node_parsing() -> None:
+    """V1.16 (assumed): the rules under result/rules, in order."""
+    answer = parse_answer(
+        b"<response status='success'><result total-count='2' count='2'><rules>"
+        b"<entry name='b'><action>allow</action></entry>"
+        b"<entry name='a'><action>drop</action><disabled>yes</disabled></entry>"
+        b"</rules></result></response>"
     )
-    assert xmlapi.running_rule_absent(by_text) is True
-    assert xmlapi.running_rule_absent(by_code) is True
-    assert xmlapi.running_rule_absent(other) is False
+    rules = xmlapi.parse_rules_node(answer)
+    assert rules is not None
+    assert [(r.name, r.action, r.enabled) for r in rules] == [
+        ("b", "allow", True),
+        ("a", "drop", False),
+    ]
+    bare = parse_answer(b"<response status='success'><result/></response>")
+    assert xmlapi.parse_rules_node(bare) is None

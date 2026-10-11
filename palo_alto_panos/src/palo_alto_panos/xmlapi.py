@@ -135,9 +135,17 @@ def _xml_text(value: str) -> str:
 
 
 def _post(query: Pairs, label: str, *, retry_ambiguous: bool = True) -> HttpRequest:
-    """Build a POST to the XML API with its parameters in the query."""
+    """Build a POST to the XML API.
+
+    The fields travel in the query string, or in the form body when
+    `assumptions.XML_API_FIELDS_IN_QUERY` says so (NOT VERIFIED, V1.4).
+    """
+    if assumptions.XML_API_FIELDS_IN_QUERY:
+        return HttpRequest(
+            "POST", API_PATH, query=query, retry_ambiguous=retry_ambiguous, label=label
+        )
     return HttpRequest(
-        "POST", API_PATH, query=query, retry_ambiguous=retry_ambiguous, label=label
+        "POST", API_PATH, form=query, retry_ambiguous=retry_ambiguous, label=label
     )
 
 
@@ -189,6 +197,15 @@ def system_info_request() -> HttpRequest:
 def running_rule_request(vsys: str, rule_name: str) -> HttpRequest:
     """Build the read of one rule from the running configuration (V1.4)."""
     return _post(assumptions.running_rule_query(vsys, rule_name), "read running rule")
+
+
+def rules_node_request(vsys: str) -> HttpRequest:
+    """Build the read of the rulebase node in force (V1.4, V1.16).
+
+    It proves absence (section 1.3), gives the order of the rules in force,
+    and is the read `health_check` sends (A.4.3).
+    """
+    return _post(assumptions.rules_node_query(vsys), "read running rulebase")
 
 
 def extract_key(answer: XmlAnswer) -> Optional[str]:
@@ -265,12 +282,15 @@ def parse_system_info(answer: XmlAnswer) -> Dict[str, Optional[str]]:
     }
 
 
-def running_rule_absent(answer: XmlAnswer) -> bool:
-    """Tell whether an error answer means "no such rule is in force" (V1.4)."""
-    if answer.code in assumptions.RUNNING_ABSENT_CODES:
-        return True
-    lowered = answer.text.lower()
-    return any(mark in lowered for mark in assumptions.RUNNING_ABSENT_TEXT_MARKERS)
+def no_such_node(answer: XmlAnswer) -> bool:
+    """Tell whether an answer is the "No such node" error (VERIFIED text).
+
+    It means "no rule of that name" or "a wrong path" alike, so it is never
+    read as absence on its own (section 1.3).
+    """
+    return answer.status == "error" and (
+        assumptions.NO_SUCH_NODE_TEXT in answer.text.lower()
+    )
 
 
 def _members(entry: ET.Element, tag: str) -> List[str]:
@@ -282,23 +302,46 @@ def _members(entry: ET.Element, tag: str) -> List[str]:
     ]
 
 
+def entry_view(entry: ET.Element) -> RuleView:
+    """Reduce one rule `entry` of the running configuration to a view."""
+    negated = any(
+        _child_text(entry, key) == assumptions.RULE_NEGATE_ON
+        for key in assumptions.RULE_NEGATE_KEYS
+    )
+    disabled = _child_text(entry, assumptions.RULE_DISABLED_KEY)
+    return RuleView(
+        name=entry.get("name") or "",
+        sources=tuple(_members(entry, "source")),
+        destinations=tuple(_members(entry, "destination")),
+        services=tuple(_members(entry, "service")),
+        action=_child_text(entry, assumptions.RULE_ACTION_KEY) or "",
+        enabled=disabled != assumptions.RULE_DISABLED_ON,
+        negated=negated,
+    )
+
+
 def parse_running_rule(answer: XmlAnswer, rule_name: str) -> Optional[RuleView]:
-    """Return the named rule of a running-configuration answer, if present."""
-    for entry in answer.root.iter(assumptions.RUNNING_ENTRY_TAG):
-        if entry.get("name") != rule_name:
-            continue
-        negated = any(
-            _child_text(entry, key) == assumptions.RULE_NEGATE_ON
-            for key in assumptions.RULE_NEGATE_KEYS
-        )
-        disabled = _child_text(entry, assumptions.RULE_DISABLED_KEY)
-        return RuleView(
-            name=rule_name,
-            sources=tuple(_members(entry, assumptions.RUNNING_SOURCE_TAG)),
-            destinations=tuple(_members(entry, assumptions.RUNNING_DESTINATION_TAG)),
-            services=tuple(_members(entry, assumptions.RUNNING_SERVICE_TAG)),
-            action=_child_text(entry, assumptions.RULE_ACTION_KEY) or "",
-            enabled=disabled != assumptions.RULE_DISABLED_ON,
-            negated=negated,
-        )
+    """Return the named rule of a one-rule answer, or None when it lacks it."""
+    result = answer.root.find("./result")
+    if result is None:
+        return None
+    for entry in result.iter(assumptions.RUNNING_ENTRY_TAG):
+        if entry.get("name") == rule_name:
+            return entry_view(entry)
     return None
+
+
+def parse_rules_node(answer: XmlAnswer) -> Optional[List[RuleView]]:
+    """Return the rules of a rulebase node answer in order, or None.
+
+    None means the answer holds no rulebase node and proves nothing (V1.16).
+    Only the direct `entry` children of the node are rules.
+    """
+    node = answer.root.find(assumptions.RULES_NODE_PATH)
+    if node is None:
+        return None
+    return [
+        entry_view(entry)
+        for entry in node
+        if entry.tag == assumptions.RUNNING_ENTRY_TAG
+    ]

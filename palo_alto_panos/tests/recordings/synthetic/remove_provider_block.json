@@ -585,15 +585,11 @@
         "query": [
           [
             "type",
-            "config"
+            "op"
           ],
           [
-            "action",
-            "show"
-          ],
-          [
-            "xpath",
-            "/config/devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules/entry[@name='EP-provider-a-pass']"
+            "cmd",
+            "<show><config><running><xpath>devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules/entry[@name='EP-provider-a-pass']</xpath></running></config></show>"
           ]
         ],
         "headers": {
@@ -612,15 +608,34 @@
         "query": [
           [
             "type",
-            "config"
+            "op"
           ],
           [
-            "action",
-            "show"
+            "cmd",
+            "<show><config><running><xpath>devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules</xpath></running></config></show>"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "text": "<response status=\"success\"><result total-count=\"0\" count=\"0\"><rules></rules></result></response>"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/",
+        "query": [
+          [
+            "type",
+            "op"
           ],
           [
-            "xpath",
-            "/config/devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules/entry[@name='EP-provider-a-deny']"
+            "cmd",
+            "<show><config><running><xpath>devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules/entry[@name='EP-provider-a-deny']</xpath></running></config></show>"
           ]
         ],
         "headers": {
@@ -630,6 +645,29 @@
       "response": {
         "status": 200,
         "text": "<response status=\"error\"><msg><line>No such node</line></msg></response>"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/",
+        "query": [
+          [
+            "type",
+            "op"
+          ],
+          [
+            "cmd",
+            "<show><config><running><xpath>devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules</xpath></running></config></show>"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "text": "<response status=\"success\"><result total-count=\"0\" count=\"0\"><rules></rules></result></response>"
       }
     }
   ]

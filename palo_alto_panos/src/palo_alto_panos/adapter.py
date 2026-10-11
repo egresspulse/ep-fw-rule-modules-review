@@ -296,15 +296,18 @@ class PaloAltoPanosAdapter:
     def health_check(self, ctx: Context) -> HealthResult:
         """Prove reachability, TLS, sign-in and read access (A.4.3).
 
-        Two requests, both read-only: one REST list call with a page of one,
-        and the system information request of the XML API. Nothing is
-        written, nothing is staged and no lock is taken.
+        Three requests, all read-only (section 1.2): one REST list call, the
+        system information request of the XML API, and the read of the
+        rulebase node of the running configuration with the operational
+        command of section 1.3, which is the read the read-back uses.
+        Nothing is written, nothing is staged and no lock is taken. The
+        right to write through the REST API and the right to commit cannot
+        be proved by a read and are not proved here.
         """
         info: Dict[str, Optional[str]] = {}
 
         def body(call: _Call) -> RuleResult:
-            size = assumptions.HEALTH_LIST_PAGE_SIZE
-            request = translate.list_rules(call.settings, limit=size)
+            request = translate.list_rules(call.settings)
             verdict, _, _ = self._rest(call, request)
             if not verdict.ok:
                 raise self._stop(verdict, "REST list call")
@@ -313,6 +316,10 @@ class PaloAltoPanosAdapter:
                 raise self._stop(verdict, "system information request")
             for name, value in xmlapi.parse_system_info(answer).items():
                 info[name] = _returned(value, call)
+            # The read the read-back and the proof of absence rest on (A.4.3):
+            # an account that cannot do it fails here, not after its first
+            # block.
+            self._rules_in_force(call)
             return self._done(call, STATE_ABSENT)
 
         result = self._run(ctx, "health_check", None, body, reserve=False)
@@ -909,16 +916,58 @@ class PaloAltoPanosAdapter:
         return missing
 
     def _read_running(self, call: _Call, name: str) -> Optional[RuleView]:
-        """Read one rule from the running configuration (V1.4)."""
+        """Read one rule from the running configuration (V1.4, decision D1).
+
+        Returns the rule, or None only when its absence is proved: the read
+        of the rule found nothing ("No such node", which a wrong path answers
+        as well) and the read of the rulebase node succeeded and does not
+        list the name (section 1.3). Any other outcome ends the call with
+        the class of the fault; it is never taken for absence (M4).
+        """
         request = xmlapi.running_rule_request(call.settings.vsys, name)
         verdict, answer, _ = self._xml(call, request)
-        if answer is not None:
-            if verdict.ok:
-                return xmlapi.parse_running_rule(answer, name)
-            absent = verdict.error_class in (NOT_FOUND, VENDOR_ERROR)
-            if absent and xmlapi.running_rule_absent(answer):
-                return None
-        raise self._stop(verdict, request.label)
+        if answer is None:
+            raise self._stop(verdict, request.label)
+        if verdict.ok:
+            view = xmlapi.parse_running_rule(answer, name)
+            if view is not None:
+                return view
+        elif not xmlapi.no_such_node(answer):
+            raise self._stop(verdict, request.label)
+        in_force = self._rules_in_force(call)
+        if any(rule.name == name for rule in in_force):
+            detail = (
+                f"the rulebase in force lists {name}, but the read of the rule "
+                "did not return it"
+            )
+            raise _Abort(_Failure(VENDOR_ERROR, False, detail))
+        return None
+
+    def _rules_in_force(self, call: _Call) -> List[RuleView]:
+        """Read the rulebase node of the running configuration, in order.
+
+        The proof of absence of section 1.3, the order of the rules in force
+        (A.2.14) and the read of `health_check` (A.4.3). "No such node" on
+        the node is a fault here, never an empty rulebase (V1.16).
+        """
+        request = xmlapi.rules_node_request(call.settings.vsys)
+        verdict, answer, _ = self._xml(call, request)
+        if not verdict.ok or answer is None:
+            if answer is not None and xmlapi.no_such_node(answer):
+                detail = (
+                    f"{request.label}: No such node: the virtual system "
+                    f"{call.settings.vsys} or its rulebase was not found (V1.16)"
+                )
+                raise _Abort(_Failure(VENDOR_ERROR, False, detail))
+            raise self._stop(verdict, request.label)
+        rules = xmlapi.parse_rules_node(answer)
+        if rules is None:
+            detail = f"{request.label}: the answer holds no rulebase node (V1.16)"
+            raise _Abort(_Failure(VENDOR_ERROR, False, detail))
+        if len(rules) > MAX_LIST_ENTRIES:
+            detail = f"the rulebase in force holds more than {MAX_LIST_ENTRIES} rules"
+            raise _Abort(_Failure(VENDOR_ERROR, False, detail))
+        return rules
 
     def _list_rules(self, call: _Call) -> List[RuleView]:
         """Read every rule of the virtual system, or fail.

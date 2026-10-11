@@ -15,15 +15,11 @@
         "query": [
           [
             "type",
-            "config"
+            "op"
           ],
           [
-            "action",
-            "show"
-          ],
-          [
-            "xpath",
-            "/config/devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules/entry[@name='EP-10-0-1-10-t1-a1b2c3d4']"
+            "cmd",
+            "<show><config><running><xpath>devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules/entry[@name='EP-10-0-1-10-t1-a1b2c3d4']</xpath></running></config></show>"
           ]
         ],
         "headers": {

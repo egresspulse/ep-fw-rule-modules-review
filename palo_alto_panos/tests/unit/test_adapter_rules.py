@@ -64,6 +64,12 @@ RUNNING_ABSENT = (
     "<response status='error'><msg><line>No such node</line></msg></response>"
 )
 NO_JOBS = "<response status='success'><result></result></response>"
+# The rulebase node of the running configuration, holding no rule.
+EMPTY_NODE = xml_answer(
+    "<response status='success'><result><rules/></result></response>"
+)
+# A rule that is not in force: "No such node", then the proof by the node.
+ABSENT_IN_FORCE = [xml_answer(RUNNING_ABSENT), EMPTY_NODE]
 
 
 def commit_ok(job: int) -> WireResponse:
@@ -297,7 +303,7 @@ def test_unloadable_ca_bundle_is_validation_with_the_real_wire() -> None:
 
 def test_request_id_of_the_context_is_used_and_else_one_is_generated() -> None:
     """A.8: methods without a payload still carry a request id."""
-    wire = ScriptedWire([xml_answer(RUNNING_ABSENT), rest_absent()] * 2)
+    wire = ScriptedWire([*ABSENT_IN_FORCE, rest_absent()] * 2)
     adapter = adapter_with(wire)
     given = adapter.verify_status(make_context(request_id="ctx-request-7"), RULE)
     assert given.request_id == "ctx-request-7"
@@ -330,7 +336,7 @@ def test_call_returns_timeout_before_the_budget_is_spent() -> None:
 def test_read_only_call_may_use_the_whole_budget() -> None:
     """No budget is held back where there is nothing to undo."""
     clock = FakeClock()
-    wire = ScriptedWire([xml_answer(RUNNING_ABSENT), rest_absent()], clock=clock)
+    wire = ScriptedWire([*ABSENT_IN_FORCE, rest_absent()], clock=clock)
     adapter_with(wire, clock, 20).verify_status(make_context(), RULE)
     assert wire.timeouts[0] == 20 - RETURN_MARGIN_SECONDS
 
@@ -430,7 +436,7 @@ def test_nothing_to_commit_after_staging_is_a_failure_and_is_undone() -> None:
         "<response status='success' code='19'>"
         "<msg>There are no changes to commit.</msg></response>"
     )
-    steps = staged_steps() + [nothing, xml_answer(RUNNING_ABSENT)] + [rest_done()] * 4
+    steps = staged_steps() + [nothing, *ABSENT_IN_FORCE] + [rest_done()] * 4
     wire = ScriptedWire(steps)
     result = adapter_with(wire).apply_block_rule(make_context(), block_payload())
     assert (result.succeeded, result.error_class) == (False, "VENDOR_ERROR")
@@ -455,7 +461,7 @@ def test_rule_already_staged_is_reported_staged_and_not_committed() -> None:
     """A.2.5: a rule found as asked is not written and not committed."""
     steps = [rest_entries([rule_entry()])]
     steps += [rest_entries([entry]) for entry in OBJECT_ENTRIES]
-    steps += [xml_answer(RUNNING_ABSENT), xml_answer(NO_JOBS)]
+    steps += [*ABSENT_IN_FORCE, xml_answer(NO_JOBS)]
     wire = ScriptedWire(steps)
     result = adapter_with(wire).apply_block_rule(make_context(), block_payload())
     assert result.succeeded is True
@@ -476,7 +482,7 @@ def test_rule_already_staged_while_the_module_commits_is_activating() -> None:
         "<status>ACT</status>"
         "<result>PEND</result></job></result></response>"
     )
-    steps = [xml_answer(RUNNING_ABSENT), rest_entries([rule_entry()]), jobs]
+    steps = [*ABSENT_IN_FORCE, rest_entries([rule_entry()]), jobs]
     result = adapter_with(ScriptedWire(steps)).verify_status(make_context(), RULE)
     assert (result.state, result.activation_id) == ("activating", "9")
 
@@ -484,11 +490,11 @@ def test_rule_already_staged_while_the_module_commits_is_activating() -> None:
 def test_staged_rule_without_a_known_administrator_is_staged() -> None:
     """Without a name no job can be attributed; the job list is not read."""
     ctx = make_context(vendor_options={"rest_version": "v11.1"})
-    steps = [xml_answer(RUNNING_ABSENT), rest_entries([rule_entry()])]
+    steps = [*ABSENT_IN_FORCE, rest_entries([rule_entry()])]
     wire = ScriptedWire(steps)
     result = adapter_with(wire).verify_status(ctx, RULE)
     assert result.state == "staged"
-    assert len(wire.sent) == 2
+    assert len(wire.sent) == 3
 
 
 # --- conflicts and reuse ------------------------------------------------------------
@@ -758,7 +764,7 @@ def test_key_answer_without_a_key_is_vendor_error() -> None:
 
 def test_key_is_held_in_memory_and_reused_by_the_next_call() -> None:
     """A.2.10: one sign-in serves later calls of the same adapter."""
-    steps = [xml_answer(KEY_ANSWER)] + [xml_answer(RUNNING_ABSENT), rest_absent()] * 2
+    steps = [xml_answer(KEY_ANSWER)] + [*ABSENT_IN_FORCE, rest_absent()] * 2
     wire = ScriptedWire(steps)
     adapter = adapter_with(wire)
     adapter.verify_status(password_context(), RULE)
@@ -982,11 +988,15 @@ def test_health_check_failures_and_unsupported_version() -> None:
         "<serial>000000000000002</serial><sw-version>10.2.9</sw-version>"
         "</system></result></response>"
     )
-    third = adapter_with(ScriptedWire([listing, old])).health_check(make_context())
+    third = adapter_with(ScriptedWire([listing, old, EMPTY_NODE])).health_check(
+        make_context()
+    )
     assert third.succeeded is True
     assert third.software_supported is False
     bare = xml_answer("<response status='success'><result/></response>")
-    fourth = adapter_with(ScriptedWire([listing, bare])).health_check(make_context())
+    fourth = adapter_with(ScriptedWire([listing, bare, EMPTY_NODE])).health_check(
+        make_context()
+    )
     assert fourth.software_supported is None
 
 
@@ -1004,7 +1014,7 @@ def test_removal_staged_earlier_is_committed_without_a_second_delete() -> None:
         rest_done(),
         commit_ok(11),
         job_xml(11, "FIN", "OK"),
-        xml_answer(RUNNING_ABSENT),
+        *ABSENT_IN_FORCE,
     ]
     wire = ScriptedWire(steps)
     result = adapter_with(wire).remove_block_rule(make_context(), RULE)
@@ -1024,7 +1034,7 @@ def test_object_still_in_use_elsewhere_is_left_without_an_error() -> None:
         rest_done(),
         commit_ok(12),
         job_xml(12, "FIN", "OK"),
-        xml_answer(RUNNING_ABSENT),
+        *ABSENT_IN_FORCE,
     ]
     wire = ScriptedWire(steps)
     result = adapter_with(wire).remove_block_rule(make_context(), RULE)
@@ -1040,7 +1050,7 @@ def test_removal_never_deletes_what_does_not_carry_the_prefix() -> None:
         rest_done(),
         commit_ok(13),
         job_xml(13, "FIN", "OK"),
-        xml_answer(RUNNING_ABSENT),
+        *ABSENT_IN_FORCE,
     ]
     wire = ScriptedWire(steps)
     result = adapter_with(wire).remove_block_rule(make_context(), RULE)
@@ -1256,7 +1266,7 @@ def test_job_list_that_cannot_be_read_fails_the_status_instead_of_guessing() -> 
     broken = xml_answer(
         "<response status='error' code='17'><msg>Invalid command</msg></response>"
     )
-    steps = [xml_answer(RUNNING_ABSENT), rest_entries([rule_entry()]), broken]
+    steps = [*ABSENT_IN_FORCE, rest_entries([rule_entry()]), broken]
     result = adapter_with(ScriptedWire(steps)).verify_status(make_context(), RULE)
     assert (result.succeeded, result.error_class) == (False, "VALIDATION")
 
@@ -1319,7 +1329,7 @@ def test_exempt_object_still_used_or_already_gone_is_left_alone() -> None:
 
 def test_held_key_is_not_shared_with_a_context_that_has_another_password() -> None:
     """A key obtained with one password is never used for another password."""
-    steps = [xml_answer(KEY_ANSWER), xml_answer(RUNNING_ABSENT), rest_absent()]
+    steps = [xml_answer(KEY_ANSWER), *ABSENT_IN_FORCE, rest_absent()]
     steps += [
         xml_answer(
             "<response status='error' code='403'><result>"
