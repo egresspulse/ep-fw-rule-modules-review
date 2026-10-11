@@ -640,7 +640,7 @@ class PaloAltoPanosAdapter:
                     self._await_job(call, job)
             except _Abort as stop:
                 raise self._batch_failure(call, stop.failure, staged) from None
-            self._prove_batch(call, job)
+            self._prove_batch(call, job, staged)
             return self._done(call, STATE_ENFORCED, activation_id=job)
 
         return self._run(ctx, "activate", None, body)
@@ -684,8 +684,15 @@ class PaloAltoPanosAdapter:
             )
         )
 
-    def _prove_batch(self, call: _Call, job: Optional[str]) -> None:
+    def _prove_batch(
+        self, call: _Call, job: Optional[str], before: Sequence[RuleView] = ()
+    ) -> None:
         """Read every managed rule back after the activation (OD-ACTIVATE).
+
+        `before` is the list of managed rules read before the commit. A proof
+        that fails names the rules it did not prove, in `error_detail` and
+        `created_objects` (conformance R2-C7): every rule of `before` when
+        the proof did not complete, the faulted ones otherwise.
 
         Content: the rule in force equals the staged rule in every match
         field. Position: no enabled allow rule that may match sits above a
@@ -702,9 +709,11 @@ class PaloAltoPanosAdapter:
             if stop.failure.settled:
                 raise
             done = f"job {job}" if job is not None else "nothing left to commit"
+            names = [rule.name for rule in before]
             detail = (
                 f"the activation succeeded ({done}) and the proof of the managed "
-                f"rules is missing: {stop.failure.detail}"
+                f"rules is missing: {stop.failure.detail}; not proved: "
+                + (", ".join(names) or "none")
             )
             raise _Abort(
                 _Failure(
@@ -713,13 +722,25 @@ class PaloAltoPanosAdapter:
                     detail,
                     STATE_IN_FORCE_UNPROVEN,
                     job,
+                    staged=tuple(names),
                 )
             ) from None
         if faults:
             listed = "; ".join(f"{name}: {why}" for _, name, why in faults)
-            detail = f"not every managed rule is proved in force: {listed}"
+            names = list(dict.fromkeys(name for _, name, _ in faults))
+            detail = (
+                f"not every managed rule is proved in force: {listed}; "
+                f"not proved: {', '.join(names)}"
+            )
             raise _Abort(
-                _Failure(faults[0][0], False, detail, activation_id=job, settled=True)
+                _Failure(
+                    faults[0][0],
+                    False,
+                    detail,
+                    activation_id=job,
+                    settled=True,
+                    staged=tuple(names),
+                )
             )
 
     def _own_write_differences(self, call: _Call, running: RuleView) -> str:
