@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional
 
 from . import assumptions
+from .limits import MAX_ANSWER_BYTES
 from .transport import HttpRequest, Pairs
 from .translate import RuleView
 
@@ -41,8 +42,9 @@ _FORBIDDEN_DECLARATION = re.compile(r"<!\s*(DOCTYPE|ENTITY)", re.IGNORECASE)
 # order mark is not white space and is refused with everything else.
 _STARTS_LIKE_XML = re.compile(r"[ \t\r\n]*<")
 
-# An answer much larger than any the module asks for is refused unparsed.
-MAX_XML_BYTES = 8 * 1024 * 1024
+# An answer over the ceiling of OD-SIZE is refused unparsed. The transport
+# refuses it first; this keeps the parser safe when used on its own.
+MAX_XML_BYTES = MAX_ANSWER_BYTES
 
 
 class XmlRefusedError(ValueError):

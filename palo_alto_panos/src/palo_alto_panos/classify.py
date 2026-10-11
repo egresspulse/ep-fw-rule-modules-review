@@ -87,6 +87,8 @@ FAILURE_TLS = "tls"
 # The request could not be put on the wire as built (a value the HTTP library
 # refuses). Validation should have refused it first; this is the backstop.
 FAILURE_INVALID = "invalid"
+# An answer larger than the ceiling of OD-SIZE: refused unread.
+FAILURE_OVERSIZE = "oversize"
 
 _FAILURE_CLASS = {
     FAILURE_TIMEOUT: TIMEOUT,
@@ -94,6 +96,7 @@ _FAILURE_CLASS = {
     FAILURE_UNREACHABLE: UNREACHABLE,
     FAILURE_TLS: TLS,
     FAILURE_INVALID: VALIDATION,
+    FAILURE_OVERSIZE: VENDOR_ERROR,
 }
 
 # Outcomes of a commit job.

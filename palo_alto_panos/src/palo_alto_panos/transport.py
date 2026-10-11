@@ -35,10 +35,12 @@ from . import assumptions
 from .classify import (
     FAILURE_DEADLINE,
     FAILURE_INVALID,
+    FAILURE_OVERSIZE,
     FAILURE_TIMEOUT,
     FAILURE_TLS,
     FAILURE_UNREACHABLE,
 )
+from .limits import MAX_ANSWER_BYTES
 from .redact import redact, redact_and_cut
 
 LOGGER_NAME = "palo_alto_panos"
@@ -54,9 +56,8 @@ BACKOFF_CAP_SECONDS = 8.0
 # cover a TLS handshake and an answer, and the call returns TIMEOUT instead.
 MIN_ATTEMPT_SECONDS = 0.25
 
-# A vendor answer larger than this is cut and then fails to parse, which the
-# callers classify as VENDOR_ERROR. It bounds memory against a faulty peer.
-MAX_BODY_BYTES = 64 * 1024 * 1024
+# Answers are read in chunks of this size. An answer larger than
+# `limits.MAX_ANSWER_BYTES` is refused, never cut (OD-SIZE).
 _READ_CHUNK_BYTES = 64 * 1024
 
 # The longest response body a DEBUG log line carries, after redaction.
@@ -243,6 +244,9 @@ class UrllibWire:
                     payload = _read_bounded(error, started, timeout)
                 except (OSError, http.client.HTTPException) as broken:
                     return _failure_from(broken)
+                except _OversizeError:
+                    detail = f"the answer is larger than {MAX_ANSWER_BYTES} bytes"
+                    return WireFailure(FAILURE_OVERSIZE, detail)
                 return WireResponse(error.code, _lower(error.headers), payload)
         except urllib.error.URLError as error:
             reason = error.reason
@@ -251,6 +255,9 @@ class UrllibWire:
             return WireFailure(FAILURE_UNREACHABLE, "no connection", False)
         except (OSError, http.client.HTTPException) as error:
             return _failure_from(error)
+        except _OversizeError:
+            detail = f"the answer is larger than {MAX_ANSWER_BYTES} bytes"
+            return WireFailure(FAILURE_OVERSIZE, detail)
         except ValueError:
             # The HTTP library refuses a header or URL it cannot send, and its
             # message quotes the value, which may be a key. Nothing of the
@@ -269,18 +276,32 @@ def _read_bounded(answer: Any, started: float, timeout: float) -> bytes:
     The socket timeout bounds one read; a peer that sends a byte at a time
     could stretch the body far past it. Checking the clock between chunks
     keeps the whole request inside its share of the budget.
+
+    Raises:
+        _OversizeError: the answer announces, or delivers, more than
+            `MAX_ANSWER_BYTES`; it is refused, never cut (OD-SIZE).
     """
+    declared = answer.headers.get("Content-Length") if answer.headers else None
+    if declared is not None and declared.strip().isdigit():
+        if len(declared.strip()) > 12 or int(declared) > MAX_ANSWER_BYTES:
+            raise _OversizeError()
     chunks = []
     size = 0
-    while size <= MAX_BODY_BYTES:
+    while True:
         chunk = answer.read(_READ_CHUNK_BYTES)
         if not chunk:
             break
         chunks.append(chunk)
         size += len(chunk)
+        if size > MAX_ANSWER_BYTES:
+            raise _OversizeError()
         if time.monotonic() - started > timeout:
             raise TimeoutError("the answer did not finish in time")
     return b"".join(chunks)
+
+
+class _OversizeError(Exception):
+    """An answer over the ceiling of OD-SIZE; never leaves this module."""
 
 
 class Deadline:
@@ -355,7 +376,7 @@ def should_retry(outcome: WireOutcome, request: HttpRequest) -> bool:
     left, and one the vendor refused for rate, is always safe to repeat.
     """
     if isinstance(outcome, WireFailure):
-        if outcome.kind in (FAILURE_TLS, FAILURE_INVALID):
+        if outcome.kind in (FAILURE_TLS, FAILURE_INVALID, FAILURE_OVERSIZE):
             return False
         return (not outcome.sent) or request.retry_ambiguous
     if outcome.status == assumptions.HTTP_STATUS_RATE_LIMITED:
@@ -456,7 +477,9 @@ class Transport:
                     delivered=delivered,
                 )
             started = self._clock()
-            outcome = self._wire.send(url, request.method, all_headers, body, remaining)
+            outcome = _within_ceiling(
+                self._wire.send(url, request.method, all_headers, body, remaining)
+            )
             elapsed_ms = int((self._clock() - started) * 1000)
             self._log_attempt(request, outcome, attempt, elapsed_ms)
             delivered = delivered or isinstance(outcome, WireResponse) or outcome.sent
@@ -511,6 +534,14 @@ class Transport:
                     DEBUG_BODY_CHARACTERS,
                 )
             self._logger.debug(json.dumps(redact(debug, self._secrets), sort_keys=True))
+
+
+def _within_ceiling(outcome: WireOutcome) -> WireOutcome:
+    """Refuse an answer over the ceiling, whatever wire delivered it."""
+    if isinstance(outcome, WireResponse) and len(outcome.body) > MAX_ANSWER_BYTES:
+        detail = f"the answer is larger than {MAX_ANSWER_BYTES} bytes"
+        return WireFailure(FAILURE_OVERSIZE, detail)
+    return outcome
 
 
 def _reply_from(outcome: WireOutcome, attempts: int, delivered: bool) -> Reply:

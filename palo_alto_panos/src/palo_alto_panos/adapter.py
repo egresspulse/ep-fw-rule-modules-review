@@ -25,6 +25,7 @@ time per firewall and starts no thread.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import secrets
@@ -32,7 +33,19 @@ import ssl
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    TypeVar,
+    cast,
+)
 
 from . import assumptions, translate, xmlapi
 from .classify import (
@@ -70,6 +83,7 @@ from .contract import (
     RuleResult,
     VendorResponse,
 )
+from .limits import MAX_LIST_ENTRIES, MAX_RETURNED_CHARACTERS
 from .redact import redact, redact_and_cut
 from .translate import (
     KIND_ADDRESS,
@@ -105,7 +119,8 @@ JOB_POLL_SECONDS = 2.0
 # A list that is still incomplete after this many pages is given up.
 MAX_LIST_PAGES = 1000
 
-EXCERPT_CHARACTERS = 300
+# The excerpt of the last answer is one returned string of OD-SIZE.
+EXCERPT_CHARACTERS = MAX_RETURNED_CHARACTERS
 
 # What reading a body as JSON can raise. ValueError covers a decode error and
 # also an integer of more digits than Python converts (security item N2),
@@ -253,7 +268,8 @@ class PaloAltoPanosAdapter:
             verdict, answer, _ = self._xml(call, xmlapi.system_info_request())
             if not verdict.ok or answer is None:
                 raise self._stop(verdict, "system information request")
-            info.update(xmlapi.parse_system_info(answer))
+            for name, value in xmlapi.parse_system_info(answer).items():
+                info[name] = _returned(value, call)
             return self._done(call, STATE_ABSENT)
 
         result = self._run(ctx, "health_check", None, body, reserve=False)
@@ -290,7 +306,7 @@ class PaloAltoPanosAdapter:
             missing = self._missing_objects(call, plan.objects)
             if existing is not None:
                 view = translate.rule_view(existing)
-                call.observed = translate.observed_rule(view)
+                call.observed = self._observed(call, view)
                 if not translate.rule_matches(plan.rule, view):
                     raise _conflict(f"rule {plan.rule.name} exists with other content")
                 return self._present(call, [plan.rule], [], plan.rule.name)
@@ -337,14 +353,14 @@ class PaloAltoPanosAdapter:
             call.rule_name = name
             running = self._read_running(call, name)
             if running is not None:
-                call.observed = translate.observed_rule(running)
+                call.observed = self._observed(call, running)
                 if not running.enabled:
                     raise _conflict(f"rule {name} is in force but disabled")
                 return self._done(call, STATE_ENFORCED, rule_id=name)
             candidate = self._read_rule(call, name)
             if candidate is None:
                 return self._done(call, STATE_ABSENT, rule_id=name)
-            call.observed = translate.observed_rule(translate.rule_view(candidate))
+            call.observed = self._observed(call, translate.rule_view(candidate))
             job = self._own_commit_job(call)
             state = STATE_STAGED if job is None else STATE_ACTIVATING
             return self._done(call, state, rule_id=name, activation_id=job)
@@ -369,7 +385,7 @@ class PaloAltoPanosAdapter:
             prefix = call.settings.prefix
             for view in self._list_rules(call):
                 if view.name.startswith(prefix):
-                    rules.append(translate.managed_rule(view))
+                    rules.append(_returned(translate.managed_rule(view), call))
             return self._done(call, STATE_ABSENT)
 
         result = self._run(ctx, "list_managed_rules", None, body, reserve=False)
@@ -535,7 +551,7 @@ class PaloAltoPanosAdapter:
             rule_name=call.rule_name,
             retryable=failure.retryable,
             error_class=failure.error_class,
-            error_detail=str(redact(detail, call.secrets)),
+            error_detail=redact_and_cut(detail, call.secrets, MAX_RETURNED_CHARACTERS),
             activation_id=failure.activation_id,
             created_objects=created,
             vendor_response=call.last,
@@ -781,6 +797,10 @@ class PaloAltoPanosAdapter:
             text = redact_and_cut(raw, call.secrets, EXCERPT_CHARACTERS)
         call.last = VendorResponse(reply.status, verdict.vendor_code, text)
 
+    def _observed(self, call: _Call, view: RuleView) -> ObservedRule:
+        """Return a rule as read, its strings redacted and bounded (OD-SIZE)."""
+        return _returned(translate.observed_rule(view), call)
+
     def _stop(self, verdict: Verdict, step: str) -> _Abort:
         """Turn a failed verdict into the exception that ends the call."""
         error_class = verdict.error_class or VENDOR_ERROR
@@ -864,6 +884,10 @@ class PaloAltoPanosAdapter:
                 raise self._stop(verdict, request.label)
             page = translate.entries(body)
             count, stated = translate.list_counts(body)
+            if len(page) > MAX_LIST_ENTRIES or (stated or 0) > MAX_LIST_ENTRIES:
+                # OD-SIZE: a list over the ceiling is refused, never cut.
+                detail = f"the rule list holds more than {MAX_LIST_ENTRIES} entries"
+                raise _Abort(_Failure(VENDOR_ERROR, False, detail))
             if stated is None or count != len(page) or (total or stated) != stated:
                 raise _incomplete("the list answer does not state consistent counts")
             total = stated
@@ -1177,7 +1201,7 @@ class PaloAltoPanosAdapter:
         missing = self._missing_objects(call, plan.shared_objects + plan.exempt_objects)
         if deny_entry is not None:
             view = translate.rule_view(deny_entry)
-            call.observed = translate.observed_rule(view)
+            call.observed = self._observed(call, view)
             if not translate.rule_matches(plan.deny, view):
                 raise _conflict(f"rule {plan.deny.name} exists with other content")
         pass_view: Optional[RuleView] = None
@@ -1273,6 +1297,32 @@ class PaloAltoPanosAdapter:
                 call.undo.append(_Undo(name, (restore,)))
             elif CAUSE_REFERENCE_COUNT not in verdict.cause_codes:
                 raise self._stop(verdict, f"{request.label} {name}")
+
+
+_Returned = TypeVar("_Returned")
+
+
+def _returned(value: _Returned, call: _Call) -> _Returned:
+    """Redact every string of a value read from the firewall, then cut it.
+
+    Strings, lists of strings and the dataclasses `ObservedRule` and
+    `ManagedRule` are handled; every string ends at the ceiling of OD-SIZE,
+    and the cut comes after the redaction (A.8).
+    """
+    if isinstance(value, str):
+        return cast(
+            _Returned, redact_and_cut(value, call.secrets, MAX_RETURNED_CHARACTERS)
+        )
+    if isinstance(value, list):
+        return cast(_Returned, [_returned(item, call) for item in value])
+    if isinstance(value, (ObservedRule, ManagedRule)):
+        changes = {
+            name: _returned(getattr(value, name), call)
+            for name in value.__dataclass_fields__
+            if isinstance(getattr(value, name), (str, list))
+        }
+        return cast(_Returned, dataclasses.replace(value, **changes))
+    return value
 
 
 def _outcome(result: RuleResult) -> Dict[str, Any]:
