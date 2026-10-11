@@ -48,6 +48,7 @@ from urllib.parse import quote, urlencode
 
 from . import assumptions
 from .classify import (
+    FAILURE_ADDRESS,
     FAILURE_DEADLINE,
     FAILURE_INVALID,
     FAILURE_OVERSIZE,
@@ -242,7 +243,11 @@ def resolve(host: str, port: int, end: float) -> List[Tuple[Any, ...]]:
 
 
 def _connect(host: str, port: int, end: float) -> socket.socket:
-    """Open a TCP connection to the first address of the host, by `end`."""
+    """Open a TCP connection to the first address of the host, by `end`.
+
+    `host` is an IP literal when the adapter has resolved the name already
+    (OD-ADDR); then no lookup happens here.
+    """
     family, kind, proto, _, sockaddr = resolve(host, port, end)[0]
     sock = socket.socket(family, kind, proto)
     try:
@@ -339,21 +344,25 @@ class BoundedHTTPSConnection(http.client.HTTPSConnection):
         source_address: Optional[Tuple[str, int]] = None,
         blocksize: int = 8192,
         context: Optional[ssl.SSLContext] = None,
+        address: Optional[str] = None,
     ) -> None:
         """Build the connection; nothing is sent before `connect`.
 
         `context` is required; it has a default only to keep the signature
-        `urllib` expects of a connection class.
+        `urllib` expects of a connection class. `address`, when given, is the
+        IP address to connect to in place of resolving `host` (OD-ADDR); the
+        certificate is still verified against `host`.
         """
         if context is None:
             raise ValueError("a TLS context is required")
         super().__init__(host, port, timeout=timeout, context=context)
         self._tls = context
+        self._address = address
         self._end = time.monotonic() + float(timeout)
 
     def connect(self) -> None:
         """Resolve, connect and shake hands, each by the end moment."""
-        raw = _connect(self.host, self.port, self._end)
+        raw = _connect(self._address or self.host, self.port, self._end)
         try:
             raw.settimeout(_left(self._end))
             tls = self._tls.wrap_socket(raw, server_hostname=self.host)
@@ -371,14 +380,17 @@ class BoundedHTTPSConnection(http.client.HTTPSConnection):
 class BoundedHTTPSHandler(urllib.request.HTTPSHandler):
     """The HTTPS handler of `urllib`, opening `BoundedHTTPSConnection`."""
 
-    def __init__(self, context: ssl.SSLContext) -> None:
-        """Keep the one TLS context of the module."""
+    def __init__(self, context: ssl.SSLContext, address: Optional[str] = None) -> None:
+        """Keep the one TLS context and the address to connect to."""
         super().__init__(context=context)
         self._tls = context
+        self._address = address
 
     def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
         """Open the request on a bounded connection."""
-        return self.do_open(BoundedHTTPSConnection, req, context=self._tls)
+        return self.do_open(
+            BoundedHTTPSConnection, req, context=self._tls, address=self._address
+        )
 
 
 def _failure_from(error: BaseException) -> WireFailure:
@@ -413,12 +425,18 @@ class UrllibWire:
     whole exchange, not each step of it.
     """
 
-    def __init__(self, ca_pem: str) -> None:
-        """Build the opener for one CA bundle (see `build_tls_context`)."""
+    def __init__(self, ca_pem: str, address: Optional[str] = None) -> None:
+        """Build the opener for one CA bundle (see `build_tls_context`).
+
+        `address` is the IP address the adapter resolved for the host of
+        `mgmt_url` and checked (OD-ADDR); every connection goes to it, and
+        the certificate is verified against the host name of the URL.
+        Without it the wire resolves the host itself.
+        """
         context = build_tls_context(ca_pem)
         self._opener = urllib.request.OpenerDirector()
         self.handlers: Tuple[urllib.request.BaseHandler, ...] = (
-            BoundedHTTPSHandler(context),
+            BoundedHTTPSHandler(context, address),
             urllib.request.HTTPDefaultErrorHandler(),
             urllib.request.HTTPErrorProcessor(),
             urllib.request.UnknownHandler(),
@@ -585,7 +603,12 @@ def should_retry(outcome: WireOutcome, request: HttpRequest) -> bool:
     left, and one the vendor refused for rate, is always safe to repeat.
     """
     if isinstance(outcome, WireFailure):
-        if outcome.kind in (FAILURE_TLS, FAILURE_INVALID, FAILURE_OVERSIZE):
+        if outcome.kind in (
+            FAILURE_TLS,
+            FAILURE_INVALID,
+            FAILURE_OVERSIZE,
+            FAILURE_ADDRESS,
+        ):
             return False
         return (not outcome.sent) or request.retry_ambiguous
     if outcome.status == assumptions.HTTP_STATUS_RATE_LIMITED:

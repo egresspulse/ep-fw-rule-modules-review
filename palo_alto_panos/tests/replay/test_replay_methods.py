@@ -49,7 +49,7 @@ def writes_of(wire: ReplayWire) -> List[Tuple[str, str]]:
 def test_capabilities_sends_nothing() -> None:
     """A.4.1: the descriptor is static and reports the section 1.1 values."""
 
-    def no_wire(ca_pem: str) -> ReplayWire:
+    def no_wire(ca_pem: str, address: str) -> ReplayWire:
         raise AssertionError("capabilities must not build a transport")
 
     caps = PaloAltoPanosAdapter(no_wire).capabilities()

@@ -89,6 +89,8 @@ FAILURE_TLS = "tls"
 FAILURE_INVALID = "invalid"
 # An answer larger than the ceiling of OD-SIZE: refused unread.
 FAILURE_OVERSIZE = "oversize"
+# The address of `mgmt_url` is one the module refuses to connect to (OD-ADDR).
+FAILURE_ADDRESS = "address"
 
 _FAILURE_CLASS = {
     FAILURE_TIMEOUT: TIMEOUT,
@@ -97,6 +99,7 @@ _FAILURE_CLASS = {
     FAILURE_TLS: TLS,
     FAILURE_INVALID: VALIDATION,
     FAILURE_OVERSIZE: VENDOR_ERROR,
+    FAILURE_ADDRESS: VALIDATION,
 }
 
 # Outcomes of a commit job.

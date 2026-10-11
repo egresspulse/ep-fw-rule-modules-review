@@ -28,7 +28,7 @@ from loopback import (
     slow_handshake,
     timed,
 )
-from support import FAKE_API_KEY, make_context
+from support import FAKE_API_KEY, LoopbackAdapter, make_context
 
 from palo_alto_panos import PaloAltoPanosAdapter, transport
 from palo_alto_panos.contract import Context
@@ -150,8 +150,8 @@ def test_deadline_is_a_constructor_argument_of_thirty_seconds() -> None:
 
 
 def _adapter(**kwargs: Any) -> PaloAltoPanosAdapter:
-    """Return an adapter with the real wire."""
-    return PaloAltoPanosAdapter(**kwargs)
+    """Return an adapter with the real wire that may reach 127.0.0.1."""
+    return LoopbackAdapter(**kwargs)
 
 
 def _any_pem() -> str:

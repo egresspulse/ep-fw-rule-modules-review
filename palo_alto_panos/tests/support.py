@@ -330,6 +330,31 @@ class ReplayWire:
         return [(method, url[len(BASE_URL) :]) for method, url, _, _ in self.sent]
 
 
+# The address every test host name resolves to: TEST-NET-1 (RFC 5737), which
+# the address rules of OD-ADDR accept and which no test ever connects to.
+TEST_ADDRESS = "192.0.2.10"
+
+
+def fake_resolver(host: str, port: int, seconds_left: float) -> List[str]:
+    """Resolve every host name of the tests without a lookup."""
+    return [TEST_ADDRESS]
+
+
+class LoopbackAdapter(PaloAltoPanosAdapter):
+    """An adapter that may connect to 127.0.0.1, for loopback tests only.
+
+    OD-ADDR makes the module refuse loopback addresses. Tests that run a TLS
+    server on 127.0.0.1 use this subclass, which lets exactly that address
+    through; the module offers no switch for it, in a context or otherwise.
+    """
+
+    def _address_refusal(self, address: Any) -> Optional[str]:
+        """Accept 127.0.0.1; apply the module's rules to anything else."""
+        if str(address) == "127.0.0.1":
+            return None
+        return super()._address_refusal(address)
+
+
 def adapter_with(
     wire: Any, clock: Optional[FakeClock] = None, deadline_seconds: float = 25.0
 ) -> PaloAltoPanosAdapter:
@@ -340,8 +365,9 @@ def adapter_with(
     """
     clock = clock or FakeClock()
     return PaloAltoPanosAdapter(
-        lambda ca_pem: wire,
+        lambda ca_pem, address: wire,
         deadline_seconds=deadline_seconds,
+        resolver=fake_resolver,
         clock=clock,
         sleep=clock.sleep,
         jitter=lambda low, high: high,

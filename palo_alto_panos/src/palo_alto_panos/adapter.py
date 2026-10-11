@@ -26,6 +26,7 @@ time per firewall and starts no thread.
 from __future__ import annotations
 
 import dataclasses
+import ipaddress
 import json
 import logging
 import math
@@ -45,12 +46,18 @@ from typing import (
     Set,
     Tuple,
     TypeVar,
+    Union,
     cast,
 )
+from urllib.parse import urlsplit
 
 from . import assumptions, translate, xmlapi
 from .classify import (
     CAUSE_REFERENCE_COUNT,
+    FAILURE_ADDRESS,
+    FAILURE_INVALID,
+    FAILURE_TIMEOUT,
+    FAILURE_UNREACHABLE,
     JOB_FAILED,
     JOB_OK,
     JOB_RUNNING,
@@ -104,6 +111,9 @@ from .transport import (
     Transport,
     UrllibWire,
     Wire,
+    WireFailure,
+    WireOutcome,
+    resolve,
 )
 
 # The hard bound on one call when the Client sets none (OD-DEADLINE).
@@ -133,7 +143,13 @@ EXCERPT_CHARACTERS = MAX_RETURNED_CHARACTERS
 _NOT_JSON = (ValueError, RecursionError)
 KEY_HEADER = "X-PAN-KEY"
 
-WireFactory = Callable[[str], Wire]
+# Builds the network seam of one call from the CA bundle and the IP address
+# the call connects to.
+WireFactory = Callable[[str, str], Wire]
+
+# Resolves a host name: (host, port, seconds left) to IP address strings, in
+# the order to use them.
+Resolver = Callable[[str, int, float], List[str]]
 
 
 @dataclass(frozen=True)
@@ -192,6 +208,8 @@ class PaloAltoPanosAdapter:
         wire_factory: Optional[WireFactory] = None,
         *,
         deadline_seconds: float = DEFAULT_DEADLINE_SECONDS,
+        address_allow_list: Sequence[str] = (),
+        resolver: Optional[Resolver] = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         jitter: Optional[Callable[[float, float], float]] = None,
@@ -206,6 +224,16 @@ class PaloAltoPanosAdapter:
                 handshake, every slow read, every wait and every undo step
                 (A.2.11, OD-DEADLINE). Set by the Client at integration;
                 no context can lengthen it.
+            address_allow_list: the networks (CIDR text, for example
+                "10.20.0.0/16") the address of `mgmt_url` must fall in
+                (OD-ADDR). Empty allows every address the fixed rule does
+                not refuse; the fixed rule refuses loopback, link-local,
+                unspecified and multicast addresses whatever the list says.
+            resolver: resolves the host of `mgmt_url` to IP addresses; the
+                default uses the system resolver (see `transport.resolve`
+                for what of it is bounded). A Client may pass its own, for
+                example one with a hard timeout; its answer is checked
+                against the same rules.
             clock: a monotonic clock, injected so tests control time.
             sleep: waits between retries and job reads.
             jitter: draws a wait between two bounds; the default uses the
@@ -213,6 +241,10 @@ class PaloAltoPanosAdapter:
         """
         self._deadline_seconds = _positive_seconds(deadline_seconds, "deadline_seconds")
         self._wire_factory: WireFactory = wire_factory or UrllibWire
+        self._allow = tuple(
+            ipaddress.ip_network(entry, strict=False) for entry in address_allow_list
+        )
+        self._resolver: Resolver = resolver or _system_resolver
         self._clock = clock
         self._sleep = sleep
         self._jitter = jitter or secrets.SystemRandom().uniform
@@ -453,6 +485,20 @@ class PaloAltoPanosAdapter:
 
         return self._run(ctx, "activate", None, body)
 
+    def _address_refusal(self, address: IpAddress) -> Optional[str]:
+        """Say why the module refuses to connect to an address, or None.
+
+        The fixed rule of OD-ADDR first, then the allow-list of the
+        constructor. A test that serves on the loopback interface overrides
+        this method in a subclass of its own; nothing in a context reaches it.
+        """
+        reason = fixed_rule_refusal(address)
+        if reason is not None:
+            return reason
+        if self._allow and not any(address in net for net in self._allow):
+            return "it is outside the address allow-list of the adapter"
+        return None
+
     def close(self, ctx: Context) -> None:
         """Forget the keys held for this firewall (A.4.10).
 
@@ -494,11 +540,8 @@ class PaloAltoPanosAdapter:
         call_id = request_id or _context_request_id(ctx) or str(uuid.uuid4())
         try:
             settings = translate.settings_from_context(ctx)
-            wire = self._wire_factory(settings.ca_pem)
         except ValidationFailure as refused:
             return _refused(call_id, refused.detail)
-        except ssl.SSLError:
-            return _refused(call_id, "ca_pem holds no certificate that can be loaded")
         seconds = self._deadline_seconds
         held_back = min(seconds * CLEANUP_SHARE, CLEANUP_CAP_SECONDS) if reserve else 0
         overall = Deadline(self._clock, seconds)
@@ -511,7 +554,7 @@ class PaloAltoPanosAdapter:
             overall=overall,
             deadline=overall.shortened(held_back),
             transport=Transport(
-                wire,
+                _CallWire(self, settings, overall),
                 settings.base_url,
                 clock=self._clock,
                 sleep=self._sleep,
@@ -1334,6 +1377,111 @@ def _returned(value: _Returned, call: _Call) -> _Returned:
         }
         return cast(_Returned, dataclasses.replace(value, **changes))
     return value
+
+
+IpAddress = Union[ipaddress.IPv4Address, ipaddress.IPv6Address]
+
+
+def fixed_rule_refusal(address: IpAddress) -> Optional[str]:
+    """Return why the fixed rule of OD-ADDR refuses an address, or None.
+
+    Loopback, link-local, unspecified and multicast addresses are refused,
+    also when written as an IPv4 address mapped into IPv6.
+    """
+    candidates: List[IpAddress] = [address]
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        candidates.append(address.ipv4_mapped)
+    for candidate in candidates:
+        if candidate.is_loopback:
+            return "it is a loopback address"
+        if candidate.is_link_local:
+            return "it is a link-local address"
+        if candidate.is_unspecified:
+            return "it is the unspecified address"
+        if candidate.is_multicast:
+            return "it is a multicast address"
+    return None
+
+
+def _system_resolver(host: str, port: int, seconds_left: float) -> List[str]:
+    """Resolve with the system resolver, inside the deadline (OD-DEADLINE)."""
+    found = resolve(host, port, time.monotonic() + seconds_left)
+    return [str(info[4][0]) for info in found]
+
+
+class _CallWire:
+    """The wire of one call: resolves the host once, then sends (OD-ADDR).
+
+    On its first request it resolves the host of `mgmt_url` inside the
+    deadline, checks the first address against the rules of OD-ADDR, builds
+    the real wire for that address and keeps both for the rest of the call.
+    Every later request of the call goes to the same address. A refusal is
+    returned as a failure of class VALIDATION before any connection, and is
+    returned again for every later request of the call.
+    """
+
+    def __init__(
+        self, adapter: "PaloAltoPanosAdapter", settings: Settings, deadline: Deadline
+    ) -> None:
+        """Keep what the first request needs; nothing happens yet."""
+        self._adapter = adapter
+        self._settings = settings
+        self._deadline = deadline
+        self._wire: Optional[Wire] = None
+        self._refusal: Optional[WireFailure] = None
+
+    def _prepare(self) -> Optional[WireFailure]:
+        """Resolve and check the address once; build the real wire."""
+        if self._refusal is not None or self._wire is not None:
+            return self._refusal
+        parts = urlsplit(self._settings.base_url)
+        host = parts.hostname or ""
+        port = parts.port or 443
+        try:
+            addresses = self._adapter._resolver(host, port, self._deadline.remaining())
+        except TimeoutError:
+            detail = "the name of mgmt_url was not resolved before the deadline"
+            return WireFailure(FAILURE_TIMEOUT, detail, False)
+        except OSError:
+            detail = "the name of mgmt_url could not be resolved"
+            return WireFailure(FAILURE_UNREACHABLE, detail, False)
+        first = addresses[0] if addresses else ""
+        try:
+            address = ipaddress.ip_address(first)
+        except ValueError:
+            detail = "the name of mgmt_url resolved to no usable address"
+            return WireFailure(FAILURE_UNREACHABLE, detail, False)
+        reason = self._adapter._address_refusal(address)
+        if reason is not None:
+            detail = f"mgmt_url resolves to {address}, refused because {reason}"
+            self._refusal = WireFailure(FAILURE_ADDRESS, detail, False)
+            return self._refusal
+        try:
+            self._wire = self._adapter._wire_factory(
+                self._settings.ca_pem, str(address)
+            )
+        except ssl.SSLError:
+            detail = "ca_pem holds no certificate that can be loaded"
+            self._refusal = WireFailure(FAILURE_INVALID, detail, False)
+            return self._refusal
+        return None
+
+    def send(
+        self,
+        url: str,
+        method: str,
+        headers: Dict[str, str],
+        body: Optional[bytes],
+        timeout: float,
+    ) -> WireOutcome:
+        """Send through the wire of the resolved address."""
+        refused = self._prepare()
+        if refused is not None:
+            return refused
+        wire = self._wire
+        if wire is None:
+            raise RuntimeError("the wire of the call was not built")
+        return wire.send(url, method, headers, body, timeout)
 
 
 def _positive_seconds(value: float, name: str) -> float:

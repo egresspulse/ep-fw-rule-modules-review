@@ -510,5 +510,5 @@ def test_tls_context_speaks_tls_1_3_only_and_has_no_floor_option() -> None:
     assert context.verify_mode == ssl.CERT_REQUIRED
     assert context.check_hostname is True
     assert list(inspect.signature(transport.build_tls_context).parameters) == ["ca_pem"]
-    assert list(inspect.signature(UrllibWire).parameters) == ["ca_pem"]
+    assert list(inspect.signature(UrllibWire).parameters) == ["ca_pem", "address"]
     assert not hasattr(transport, "TLS_FLOORS")

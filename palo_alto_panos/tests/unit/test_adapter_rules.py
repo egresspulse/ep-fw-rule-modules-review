@@ -35,6 +35,7 @@ from support import (
     rest_done,
     rest_entries,
     rest_error,
+    fake_resolver,
     xml_answer,
 )
 
@@ -288,7 +289,8 @@ def test_context_repr_holds_no_secret() -> None:
 
 def test_unloadable_ca_bundle_is_validation_with_the_real_wire() -> None:
     """A.2.12: a bundle that is no certificate is refused; nothing connects."""
-    result = PaloAltoPanosAdapter().verify_status(make_context(), RULE)
+    adapter = PaloAltoPanosAdapter(resolver=fake_resolver)
+    result = adapter.verify_status(make_context(), RULE)
     assert result.error_class == "VALIDATION"
     assert "ca_pem" in (result.error_detail or "")
 
@@ -1433,7 +1435,8 @@ def test_ca_bundle_with_non_ascii_text_is_validation() -> None:
     bundle = (
         "-----BEGIN CERTIFICATE-----\n" + chr(233) + "\n-----END CERTIFICATE-----\n"
     )
-    result = PaloAltoPanosAdapter().verify_status(make_context(ca_pem=bundle), RULE)
+    adapter = PaloAltoPanosAdapter(resolver=fake_resolver)
+    result = adapter.verify_status(make_context(ca_pem=bundle), RULE)
     assert result.error_class == "VALIDATION"
 
 
