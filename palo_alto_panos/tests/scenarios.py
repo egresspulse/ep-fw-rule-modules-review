@@ -78,6 +78,22 @@ def running_order(bench: Bench) -> List[str]:
 # ----------------------------------------------------------------------
 
 
+def health_check_reads(bench: Bench) -> None:
+    """A.4.3, V1.11: read-only; the three fields are recorded."""
+    result = bench.adapter.health_check(bench.context())
+    bench.note(
+        "V1.11 system information",
+        {
+            "model": result.model,
+            "serial": result.serial,
+            "software_version": result.software_version,
+        },
+    )
+    expect(result, succeeded=True, retryable=False, error_class=None)
+    assert bench.recorder.writes() == []
+    assert result.software_version, "the software version was not read"
+
+
 def scenario_1_add_block(bench: Bench) -> None:
     """1: a block with placement top is enforced; verify_status agrees."""
     payload, ctx = bench.block("s1"), bench.context()

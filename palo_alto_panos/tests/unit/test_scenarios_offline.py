@@ -99,6 +99,12 @@ def lab() -> Iterator[Bench]:
     assert fw.running.names()[-1] == "lab-allow-outbound"
 
 
+def test_health_check(lab: Bench) -> None:
+    """Health check."""
+    scenarios.health_check_reads(lab)
+    assert lab.notes["V1.11 system information"]["model"] == "PA-VM"
+
+
 def test_scenario_1_add_block(lab: Bench) -> None:
     """Scenario 1."""
     scenarios.scenario_1_add_block(lab)

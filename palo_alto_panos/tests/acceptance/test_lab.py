@@ -77,6 +77,11 @@ def test_v121_probe(bench: Bench) -> None:
     scenarios.v121_probe(bench)
 
 
+def test_health_check(bench: Bench) -> None:
+    """A.4.3: read-only; model, serial and software version (V1.11)."""
+    scenarios.health_check_reads(bench)
+
+
 def test_scenario_1_add_block(bench: Bench) -> None:
     """1: placement top, enforced; verify_status with the payload agrees."""
     scenarios.scenario_1_add_block(bench)
