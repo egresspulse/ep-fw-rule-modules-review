@@ -824,11 +824,7 @@ def test_observed_and_managed_rule_shapes() -> None:
     """A.4.6, A.4.8: what a result and a list entry carry."""
     view = translate.rule_view(rule_entry(disabled="yes"))
     observed = translate.observed_rule(view)
-    assert (observed.name, observed.source, observed.destination) == (
-        RULE,
-        [SRC_OBJECT],
-        [DST_OBJECT],
-    )
+    assert (observed.source, observed.destination) == ([SRC_OBJECT], [DST_OBJECT])
     assert (observed.service, observed.action, observed.enabled) == (
         [SVC_OBJECT],
         "drop",

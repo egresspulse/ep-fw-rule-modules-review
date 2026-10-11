@@ -260,8 +260,6 @@ class PaloAltoPanosAdapter:
             vendor=VENDOR_TAG,
             supported_versions=list(SUPPORTED_VERSIONS),
             destination_kinds=["fqdn", "ip", "cidr"],
-            credential_kinds=["api_key", "user_password"],
-            placement_modes=["top", "before"],
             max_rule_name_length=assumptions.NAME_MAX_LENGTH,
             max_object_name_length=assumptions.NAME_MAX_LENGTH,
             max_comment_length=assumptions.RULE_DESCRIPTION_MAX_LENGTH,
@@ -269,7 +267,6 @@ class PaloAltoPanosAdapter:
             activation_model="commit",
             activation_scoped_to_own_changes=True,
             fqdn_max_resolved_addresses=assumptions.FQDN_MAX_RESOLVED_ADDRESSES,
-            drop_ends_established_sessions=assumptions.DROP_ENDS_ESTABLISHED_SESSIONS,
         )
 
     def authenticate(self, ctx: Context) -> AuthResult:
@@ -320,15 +317,10 @@ class PaloAltoPanosAdapter:
             return self._done(call, STATE_ABSENT)
 
         result = self._run(ctx, "health_check", None, body, reserve=False)
-        version = info.get("software_version")
-        supported: Optional[bool] = None
-        if version is not None:
-            supported = any(version.startswith(f"{v}.") for v in SUPPORTED_VERSIONS)
         return HealthResult(
             model=info.get("model"),
             serial=info.get("serial"),
-            software_version=version,
-            software_supported=supported,
+            software_version=info.get("software_version"),
             **_outcome(result),
         )
 
@@ -435,6 +427,7 @@ class PaloAltoPanosAdapter:
         result = self._run(ctx, "list_managed_rules", None, body, reserve=False)
         return ListResult(
             rules=rules if result.succeeded else [],
+            vendor_response=result.vendor_response,
             **_outcome(result),
         )
 
@@ -704,7 +697,6 @@ class PaloAltoPanosAdapter:
 
         result = self._run(ctx, method, None, body, reserve=False)
         return AuthResult(
-            credential_kind=str(ctx.credentials.kind),
             verified=verified[0],
             **_outcome(result),
         )
@@ -1555,7 +1547,6 @@ def _outcome(result: RuleResult) -> Dict[str, Any]:
         "retryable": result.retryable,
         "error_class": result.error_class,
         "error_detail": result.error_detail,
-        "vendor_response": result.vendor_response,
     }
 
 

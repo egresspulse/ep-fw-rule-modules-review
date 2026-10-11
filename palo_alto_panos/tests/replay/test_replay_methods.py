@@ -57,7 +57,9 @@ def test_capabilities_sends_nothing() -> None:
     assert caps.max_rule_name_length == 63
     assert caps.max_comment_length == 1024
     assert caps.fqdn_max_resolved_addresses == 32
-    assert "container" not in caps.placement_modes
+    assert caps.allowed_name_characters == (
+        "letters, digits, spaces, hyphens, underscores"
+    )
 
 
 def test_authenticate_requests_one_key() -> None:
@@ -67,7 +69,6 @@ def test_authenticate_requests_one_key() -> None:
     wire.assert_finished()
     assert result.succeeded is True
     assert result.verified is True
-    assert result.credential_kind == "user_password"
     assert FAKE_PASSWORD not in json.dumps(result.to_dict())
     assert "FAKE-SESSION-KEY" not in json.dumps(result.to_dict())
 
@@ -99,7 +100,7 @@ def test_refresh_session_with_api_key_is_auth_failed_without_a_request() -> None
     assert result.retryable is False
 
 
-def test_health_check_is_two_read_only_requests() -> None:
+def test_health_check_is_three_read_only_requests() -> None:
     """A.4.3: model, serial and version come back; nothing is written."""
     wire = ReplayWire("health_check.json")
     result = adapter_with(wire).health_check(make_context())
@@ -107,7 +108,6 @@ def test_health_check_is_two_read_only_requests() -> None:
     assert result.succeeded is True
     assert (result.model, result.serial) == ("PA-VM", "000000000000001")
     assert result.software_version == "11.1.15"
-    assert result.software_supported is True
     assert writes_of(wire) == []
 
 

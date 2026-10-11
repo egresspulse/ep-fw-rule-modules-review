@@ -18,6 +18,7 @@ STATE_ENFORCED = "enforced"
 STATE_STAGED = "staged"
 STATE_ACTIVATING = "activating"
 STATE_ABSENT = "absent"
+STATE_IN_FORCE_UNPROVEN = "in_force_unproven"
 STATE_FAILED = "failed"
 
 # Error classes of A.7.
@@ -206,15 +207,13 @@ class VendorResponse:
 
 @dataclass(frozen=True)
 class ObservedRule:
-    """A rule as read from the firewall.
+    """The `observed` field of A.7: a rule as read from the firewall.
 
-    A.4.6 requires `verify_status` to return the rule's source, destination
-    and action as read; the result object of A.7 has no field for them, so
-    this type carries them. Source, destination and service are the member
-    names the rule holds, which on this vendor are object names.
+    `{"source": [...], "destination": [...], "service": [...], "action":
+    "...", "enabled": true}`. On PAN-OS a rule holds object names, so the
+    lists are the names and are not resolved to addresses.
     """
 
-    name: str
     source: List[str]
     destination: List[str]
     service: List[str]
@@ -224,7 +223,11 @@ class ObservedRule:
 
 @dataclass(frozen=True)
 class RuleResult:
-    """The result of A.7."""
+    """The result of A.7, its fields in the order A.7 shows them.
+
+    `retry_after_seconds` is set only when the fate of a commit request is
+    unknown (OD-COMMIT-UNKNOWN); `observed` is set whenever a rule was read.
+    """
 
     request_id: str
     succeeded: bool
@@ -237,31 +240,30 @@ class RuleResult:
     error_detail: Optional[str] = None
     activation_id: Optional[str] = None
     created_objects: List[str] = field(default_factory=list)
-    vendor_response: VendorResponse = field(default_factory=VendorResponse)
     observed: Optional[ObservedRule] = None
+    retry_after_seconds: Optional[int] = None
+    vendor_response: VendorResponse = field(default_factory=VendorResponse)
 
     def to_dict(self) -> Dict[str, Any]:
-        """Return the JSON object of A.7 (plus `observed`)."""
+        """Return the JSON object of A.7."""
         return asdict(self)
 
 
 @dataclass(frozen=True)
 class AuthResult:
-    """The result of `authenticate` and `refresh_session` (A.4.2).
+    """The result of `authenticate` and `refresh_session` (A.4.11).
 
-    `verified` is False when the module holds a key it has not yet presented
-    to the firewall: an API key supplied in the context is accepted without a
-    request, and only the first real request proves it.
+    `verified` is true only when the firewall accepted the credential in
+    this call. With an API key the module has nothing to obtain, sends no
+    request and says `verified: false` (section 1.2).
     """
 
     request_id: str
     succeeded: bool
-    credential_kind: str
-    verified: bool = False
     retryable: bool = False
     error_class: Optional[str] = None
     error_detail: Optional[str] = None
-    vendor_response: VendorResponse = field(default_factory=VendorResponse)
+    verified: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         """Return the result as a JSON object."""
@@ -270,18 +272,16 @@ class AuthResult:
 
 @dataclass(frozen=True)
 class HealthResult:
-    """The result of `health_check` (A.4.3)."""
+    """The result of `health_check` (A.4.11)."""
 
     request_id: str
     succeeded: bool
-    model: Optional[str] = None
-    serial: Optional[str] = None
-    software_version: Optional[str] = None
-    software_supported: Optional[bool] = None
     retryable: bool = False
     error_class: Optional[str] = None
     error_detail: Optional[str] = None
-    vendor_response: VendorResponse = field(default_factory=VendorResponse)
+    model: Optional[str] = None
+    serial: Optional[str] = None
+    software_version: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Return the result as a JSON object."""
@@ -323,21 +323,20 @@ class ListResult:
 
 @dataclass(frozen=True)
 class Capabilities:
-    """The static descriptor of A.4.1."""
+    """The static descriptor of A.4.1, field by field as A.4.11 names it."""
 
     vendor: str
     supported_versions: List[str]
     destination_kinds: List[str]
-    credential_kinds: List[str]
-    placement_modes: List[str]
     max_rule_name_length: int
     max_object_name_length: int
     max_comment_length: int
     allowed_name_characters: str
     activation_model: str
     activation_scoped_to_own_changes: bool
+    # The one field this vendor part adds (section 1.5): how many addresses
+    # PAN-OS maps to one FQDN address object.
     fqdn_max_resolved_addresses: int
-    drop_ends_established_sessions: Optional[bool]
 
 
 class FirewallAdapter(Protocol):

@@ -883,9 +883,8 @@ def object_matches(spec: ObjectSpec, entry: Mapping[str, Any]) -> bool:
 
 
 def observed_rule(view: RuleView) -> ObservedRule:
-    """Return a rule as read, in the shape results carry."""
+    """Return a rule as read, in the shape of `observed` (A.7)."""
     return ObservedRule(
-        name=view.name,
         source=list(view.sources),
         destination=list(view.destinations),
         service=list(view.services),

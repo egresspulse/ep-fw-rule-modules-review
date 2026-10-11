@@ -914,8 +914,8 @@ def test_list_that_cannot_be_proved_complete_is_an_error(
     assert (listed.succeeded, listed.rules) == (False, [])
 
 
-def test_health_check_failures_and_unsupported_version() -> None:
-    """A.4.3: each of the two requests can fail; the version is judged."""
+def test_health_check_failures_and_the_version_as_read() -> None:
+    """A.4.3: each request can fail; the version is returned as read."""
     denied = rest_error(7, "Forbidden", status=403)
     first = adapter_with(ScriptedWire([denied])).health_check(make_context())
     assert (first.succeeded, first.error_class) == (False, "PERMISSION_DENIED")
@@ -934,12 +934,12 @@ def test_health_check_failures_and_unsupported_version() -> None:
         make_context()
     )
     assert third.succeeded is True
-    assert third.software_supported is False
+    assert third.software_version == "10.2.9"
     bare = xml_answer("<response status='success'><result/></response>")
     fourth = adapter_with(ScriptedWire([listing, bare, EMPTY_NODE])).health_check(
         make_context()
     )
-    assert fourth.software_supported is None
+    assert fourth.software_version is None
 
 
 # --- removal -----------------------------------------------------------------------

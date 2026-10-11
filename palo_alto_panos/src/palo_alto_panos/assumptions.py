@@ -220,7 +220,8 @@ ADMIN_ROLE_XML_FEATURES = ("Commit", "Operational Requests", "Configuration")
 # ---------------------------------------------------------------------------
 # V1.9  Whether a drop rule ends a connection that is already established.
 # ---------------------------------------------------------------------------
-# Not known. None means "not confirmed"; `capabilities()` reports it as is.
+# Not known, and not used by the code: A.4.11 gives `capabilities()` no field
+# for it. None means "not confirmed"; the lab records the answer.
 DROP_ENDS_ESTABLISHED_SESSIONS: Optional[bool] = None
 
 # ---------------------------------------------------------------------------
