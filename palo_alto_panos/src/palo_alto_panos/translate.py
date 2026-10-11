@@ -210,6 +210,20 @@ MATCH_LISTS = (
     "source-hip",
     "destination-hip",
 )
+# Conformance R2-C2: match fields that 1.2 does not list and the module
+# never writes. A rule that carries one of them with a value other than
+# empty or "any" matches less traffic than the module's rule, so it is
+# CONFLICT naming the field. NOT VERIFIED (assumed, V1.15): the key names,
+# taken from the vendor's configuration schema as the web interface labels
+# it (device, IMSI, IMEI, network slice, target).
+NARROWING_KEYS = (
+    "source-device",
+    "destination-device",
+    "source-imsi",
+    "source-imei",
+    "source-nw-slice",
+    "target",
+)
 # The order in which a CONFLICT names the fields that differ (section 1.2).
 MATCH_ORDER = (
     "from",
@@ -229,7 +243,7 @@ MATCH_ORDER = (
     assumptions.RULE_DISABLED_KEY,
     assumptions.RULE_TYPE_KEY,
     assumptions.RULE_ICMP_UNREACHABLE_KEY,
-)
+) + NARROWING_KEYS
 
 
 @dataclass(frozen=True)
@@ -250,6 +264,8 @@ class RuleView:
     schedule: Optional[str] = None
     rule_type: str = assumptions.RULE_TYPE_UNIVERSAL
     icmp_unreachable: bool = False
+    # The keys of NARROWING_KEYS the rule carries with a narrowing value.
+    narrowing: Tuple[str, ...] = ()
 
     @property
     def sources(self) -> Tuple[str, ...]:
@@ -946,10 +962,30 @@ def members(value: Any) -> Tuple[str, ...]:
     return ()
 
 
+def narrows(value: Any) -> bool:
+    """Tell whether a field's value restricts a rule (R2-C2).
+
+    Empty, "any", "no" and a lone `negate: no` restrict nothing; any other
+    member, text or nested value does.
+    """
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return value.strip().lower() not in ("", ANY, "no")
+    if isinstance(value, Mapping):
+        if "member" in value:
+            return any(member != ANY for member in members(value))
+        return any(narrows(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(narrows(item) for item in value)
+    return True
+
+
 def view_of(
     name: str,
     lists: Mapping[str, Tuple[str, ...]],
     scalars: Mapping[str, Optional[str]],
+    narrowing: Tuple[str, ...] = (),
 ) -> RuleView:
     """Build a rule view from its member lists and its scalar fields.
 
@@ -979,6 +1015,7 @@ def view_of(
         schedule=schedule or None,
         rule_type=rule_type,
         icmp_unreachable=icmp == assumptions.RULE_ICMP_UNREACHABLE_ON,
+        narrowing=narrowing,
     )
 
 
@@ -1000,7 +1037,8 @@ def rule_view(entry: Mapping[str, Any]) -> RuleView:
     for key in SCALAR_KEYS:
         value = entry.get(key)
         scalars[key] = value if isinstance(value, str) else None
-    return view_of(str(entry.get("@name", "")), lists, scalars)
+    narrowing = tuple(key for key in NARROWING_KEYS if narrows(entry.get(key)))
+    return view_of(str(entry.get("@name", "")), lists, scalars, narrowing)
 
 
 def expected_view(settings: Settings, spec: RuleSpec) -> RuleView:
@@ -1036,6 +1074,7 @@ def rule_differences(expected: RuleView, found: RuleView) -> List[str]:
         differing.add(assumptions.RULE_TYPE_KEY)
     if expected.icmp_unreachable != found.icmp_unreachable:
         differing.add(assumptions.RULE_ICMP_UNREACHABLE_KEY)
+    differing.update(set(expected.narrowing) ^ set(found.narrowing))
     return [key for key in MATCH_ORDER if key in differing]
 
 

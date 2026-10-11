@@ -35,6 +35,13 @@ NARROWED = [
     ({"rule-type": "intrazone"}, "rule-type"),
     ({"rule-type": "interzone"}, "rule-type"),
     ({"icmp-unreachable": "yes"}, "icmp-unreachable"),
+    # Conformance R2-C2: fields 1.2 does not list that also narrow a rule.
+    ({"source-device": {"member": ["phones"]}}, "source-device"),
+    ({"destination-device": {"member": ["printers"]}}, "destination-device"),
+    ({"source-imsi": {"member": ["001010123456789"]}}, "source-imsi"),
+    ({"source-imei": {"member": ["490154203237518"]}}, "source-imei"),
+    ({"source-nw-slice": {"member": ["slice-1"]}}, "source-nw-slice"),
+    ({"target": {"devices": {"entry": "fw-2"}}}, "target"),
 ]
 
 
@@ -87,7 +94,13 @@ def test_rule_as_written_is_already_present_and_enforced() -> None:
 
 
 @pytest.mark.parametrize(
-    "changes", [{"rule-type": "universal"}, {"icmp-unreachable": "no"}]
+    "changes",
+    [
+        {"rule-type": "universal"},
+        {"icmp-unreachable": "no"},
+        {"source-device": {"member": ["any"]}},
+        {"target": {"negate": "no"}},
+    ],
 )
 def test_explicit_defaults_of_the_c5_fields_still_match(
     changes: Dict[str, Any],

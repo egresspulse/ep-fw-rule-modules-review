@@ -28,7 +28,14 @@ from typing import Any, Dict, List, Optional
 from . import assumptions
 from .limits import MAX_ANSWER_BYTES
 from .transport import KEYGEN_LABEL, HttpRequest, Pairs
-from .translate import MATCH_LISTS, SCALAR_KEYS, RuleView, view_of
+from .translate import (
+    MATCH_LISTS,
+    NARROWING_KEYS,
+    SCALAR_KEYS,
+    RuleView,
+    narrows,
+    view_of,
+)
 
 API_PATH = "/api/"
 
@@ -368,7 +375,15 @@ def entry_view(entry: ET.Element) -> RuleView:
     """
     lists = {key: tuple(_members(entry, key)) for key in MATCH_LISTS}
     scalars = {key: _child_text(entry, key) for key in SCALAR_KEYS}
-    return view_of(entry.get("name") or "", lists, scalars)
+    narrowing = []
+    for key in NARROWING_KEYS:
+        child = entry.find(key)
+        if child is None:
+            continue
+        value: Any = _fields_of(child) if len(child) else (child.text or "")
+        if narrows(value):
+            narrowing.append(key)
+    return view_of(entry.get("name") or "", lists, scalars, tuple(narrowing))
 
 
 def parse_running_rule(answer: XmlAnswer, rule_name: str) -> Optional[RuleView]:
