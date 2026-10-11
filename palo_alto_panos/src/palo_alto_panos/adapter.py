@@ -374,7 +374,9 @@ class PaloAltoPanosAdapter:
                 view = translate.rule_view(existing)
                 call.observed = self._observed(call, view)
                 self._require_match(call, plan.rule, view, "present")
-                return self._present(call, [plan.rule], [], plan.rule.name, positions)
+                return self._present(
+                    call, [plan.rule], [], plan.rule.name, positions, plan.activate
+                )
             self._require_anchor(call)
             for spec in missing:
                 self._create_object(call, spec)
@@ -1359,13 +1361,18 @@ class PaloAltoPanosAdapter:
         absent: Sequence[str],
         rule_id: str,
         positions: Sequence[_Position],
+        activate: bool,
     ) -> RuleResult:
-        """Report a rule that was found as asked; nothing is written.
+        """Report a rule that was found as asked; no rule or object is written.
 
-        The state says what is true on the firewall: `enforced` when the
-        running configuration holds it as asked and in its place, otherwise
-        `activating` or `staged` once its place in the candidate
-        configuration holds. A misplaced rule is CONFLICT (A.2.14).
+        `enforced` when the running configuration holds it as asked and in
+        its place. Otherwise its place in the candidate configuration must
+        hold, and then: with `activate` true the activation step and the
+        read-back run in this same call (A.2.5, decision D4: the result is
+        `enforced`, `in_force_unproven` or a failure, never `staged`); with
+        `activate` false the state is `staged`, or `activating` while a
+        commit job of the module's administrator runs. A misplaced rule is
+        CONFLICT (A.2.14).
         """
         if self._in_force(call, present, absent):
             order = self._rules_in_force(call)
@@ -1374,6 +1381,10 @@ class PaloAltoPanosAdapter:
                 call, STATE_ENFORCED, rule_id=rule_id, already_present=True
             )
         self._check_staged_positions(call, positions)
+        if activate:
+            return self._activate(
+                call, present, absent, rule_id, positions, already_present=True
+            )
         job = self._own_commit_job(call)
         state = STATE_STAGED if job is None else STATE_ACTIVATING
         return self._done(
@@ -1387,13 +1398,21 @@ class PaloAltoPanosAdapter:
         absent: Sequence[str],
         rule_id: str,
         positions: Sequence[_Position],
+        *,
+        already_present: bool = False,
     ) -> RuleResult:
         """Commit, wait for the job, and read the result back (A.2.6)."""
         job = self._commit(call)
         if job is not None:
             self._await_job(call, job)
         self._read_back_after(call, job, present, absent, positions)
-        return self._done(call, STATE_ENFORCED, rule_id=rule_id, activation_id=job)
+        return self._done(
+            call,
+            STATE_ENFORCED,
+            rule_id=rule_id,
+            activation_id=job,
+            already_present=already_present,
+        )
 
     def _read_back_after(
         self,
@@ -1511,7 +1530,9 @@ class PaloAltoPanosAdapter:
         absent = [] if plan.allow is not None else [plan.pass_rule_name]
         positions = _provider_positions(call.settings, plan)
         if len(call.undo) == before:
-            return self._present(call, present, absent, rule_id, positions)
+            return self._present(
+                call, present, absent, rule_id, positions, plan.activate
+            )
         # A.4.7: on every call the pass rule must sit directly ahead of the
         # deny rule, and no other allow rule may sit above the deny rule.
         # A new block sits where the placement asks: its pass rule, when it
