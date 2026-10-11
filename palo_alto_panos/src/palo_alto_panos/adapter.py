@@ -76,6 +76,7 @@ from .contract import (
     STATE_ACTIVATING,
     STATE_ENFORCED,
     STATE_FAILED,
+    STATE_IN_FORCE_UNPROVEN,
     STATE_STAGED,
     TIMEOUT,
     VALIDATION,
@@ -151,13 +152,20 @@ Resolver = Callable[[str, int, float], List[str]]
 
 @dataclass(frozen=True)
 class _Failure:
-    """A classified failure on its way to becoming a result."""
+    """A classified failure on its way to becoming a result.
+
+    `settled` marks a failure of a read-back whose read completed and
+    showed a difference; any other failure of a read-back means the read
+    did not complete, which after a successful activation is state
+    `in_force_unproven` (A.7, decision D2).
+    """
 
     error_class: str
     retryable: bool
     detail: str
     state: str = STATE_FAILED
     activation_id: Optional[str] = None
+    settled: bool = False
 
 
 class _Abort(Exception):
@@ -647,7 +655,9 @@ class PaloAltoPanosAdapter:
         """
         detail = failure.detail
         created = [step.name for step in call.undo if step.created_object]
-        if not call.keep_staged:
+        # Once an activation may have run, its changes stay (A.2.6, D2).
+        kept = (STATE_IN_FORCE_UNPROVEN, STATE_ACTIVATING)
+        if not call.keep_staged and failure.state not in kept:
             left = self._undo_all(call)
             created = [name for name in created if name in left]
             if left:
@@ -1274,14 +1284,14 @@ class PaloAltoPanosAdapter:
             running = self._read_running(call, spec.name)
             if running is None:
                 detail = f"rule {spec.name} is not in force after the activation"
-                raise _Abort(_Failure(VENDOR_ERROR, False, detail))
+                raise _Abort(_Failure(VENDOR_ERROR, False, detail, settled=True))
             if index == 0:
                 call.observed = self._observed(call, running)
             self._require_match(call, spec, running, "in force")
         for name in absent:
             if self._read_running(call, name) is not None:
                 detail = f"rule {name} is still in force after the activation"
-                raise _Abort(_Failure(VENDOR_ERROR, False, detail))
+                raise _Abort(_Failure(VENDOR_ERROR, False, detail, settled=True))
         if positions:
             order = self._rules_in_force(call)
             self._check_positions(call, order, positions, "in force")
@@ -1393,12 +1403,33 @@ class PaloAltoPanosAdapter:
         absent: Sequence[str],
         positions: Sequence[_Position] = (),
     ) -> None:
-        """Run the read-back of an activation; a failure names the job."""
+        """Run the read-back of an activation; a failure names the job.
+
+        The activation has finished successfully, so nothing is undone any
+        more and the read-back may use the whole deadline. A read-back that
+        completed and showed a difference ends the call with that failure.
+        A read-back that did not complete (refused, timed out, a transport
+        fault, an answer that proves nothing) is state `in_force_unproven`,
+        `succeeded: false`, `retryable: true` (call verify_status again),
+        with the class of the failed read (A.7, decision D2).
+        """
+        call.deadline = call.overall
         try:
             self._read_back(call, present, absent, positions)
         except _Abort as stop:
-            failure = dataclasses.replace(stop.failure, activation_id=job)
-            raise _Abort(failure) from None
+            failure = stop.failure
+            if failure.settled:
+                raise _Abort(dataclasses.replace(failure, activation_id=job)) from None
+            done = f"job {job}" if job is not None else "nothing left to commit"
+            what = "absence" if not present else "the rule in force"
+            detail = (
+                f"the activation succeeded ({done}) and the proof of {what} is "
+                f"missing: {failure.detail}"
+            )
+            unproven = _Failure(
+                failure.error_class, True, detail, STATE_IN_FORCE_UNPROVEN, job
+            )
+            raise _Abort(unproven) from None
 
     def _remove_rules(
         self, call: _Call, names: Sequence[str], rule_id: str
@@ -1752,8 +1783,11 @@ def _refused(request_id: str, detail: str) -> RuleResult:
 
 
 def _conflict(detail: str) -> _Abort:
-    """Build the end of a call that met different content under a name."""
-    return _Abort(_Failure(CONFLICT, False, detail))
+    """Build the end of a call that met different content under a name.
+
+    The read that found the difference completed: the failure is settled.
+    """
+    return _Abort(_Failure(CONFLICT, False, detail, settled=True))
 
 
 def _incomplete(detail: str) -> _Abort:
