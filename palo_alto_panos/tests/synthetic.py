@@ -553,7 +553,7 @@ def record(scenario: Scenario) -> Dict[str, Any]:
     fw = FakeFirewall()
     scenario.setup(fw)
     recorder = Recorder(fw)
-    adapter = adapter_with(recorder, scenario.clock)
+    adapter = adapter_with(recorder, scenario.clock, proven=False)
     scenario.call(adapter)
     header = {
         "marker": "SYNTHETIC",

@@ -10,9 +10,10 @@ The recordings are synthetic: no firewall produced them.
 from __future__ import annotations
 
 import json
-from typing import List, Tuple
+from typing import Any, List, Optional, Tuple
 
 import pytest
+import support
 from support import (
     DST_OBJECT,
     FAKE_API_KEY,
@@ -23,7 +24,6 @@ from support import (
     SVC_OBJECT,
     FakeClock,
     ReplayWire,
-    adapter_with,
     block_payload,
     deleted_names,
     is_write,
@@ -36,6 +36,11 @@ from palo_alto_panos import PaloAltoPanosAdapter
 
 # OD-PROVIDER-ID: the rule id of a provider block is the name of its deny rule.
 PROVIDER_ID = "EP-provider-a-deny"
+
+
+def adapter_with(wire: Any, clock: Optional[FakeClock] = None) -> PaloAltoPanosAdapter:
+    """Return a test adapter that sends the V1.21 proof as a recording shows."""
+    return support.adapter_with(wire, clock, proven=False)
 
 
 def writes_of(wire: ReplayWire) -> List[Tuple[str, str]]:

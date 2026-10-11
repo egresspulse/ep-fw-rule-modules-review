@@ -9,6 +9,7 @@ Every credential here is an obvious fake.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
@@ -356,15 +357,20 @@ class LoopbackAdapter(PaloAltoPanosAdapter):
 
 
 def adapter_with(
-    wire: Any, clock: Optional[FakeClock] = None, deadline_seconds: float = 25.0
+    wire: Any,
+    clock: Optional[FakeClock] = None,
+    deadline_seconds: float = 25.0,
+    proven: bool = True,
 ) -> PaloAltoPanosAdapter:
     """Return an adapter bound to a test wire and a fake clock.
 
     The jitter always draws the upper bound, so a test sees the longest
-    wait the retry rules allow.
+    wait the retry rules allow. With `proven` the adapter holds the V1.21
+    proof for the test key and administrator already, as it would after its
+    first commit in a process; the tests of that proof pass `proven=False`.
     """
     clock = clock or FakeClock()
-    return PaloAltoPanosAdapter(
+    adapter = PaloAltoPanosAdapter(
         lambda ca_pem, address: wire,
         deadline_seconds=deadline_seconds,
         resolver=fake_resolver,
@@ -372,6 +378,10 @@ def adapter_with(
         sleep=clock.sleep,
         jitter=lambda low, high: high,
     )
+    if proven:
+        digest = hashlib.sha256(FAKE_API_KEY.encode("utf-8")).hexdigest()
+        adapter._proven.add((BASE_URL, digest, FAKE_USER))
+    return adapter
 
 
 def deleted_names(pairs: Sequence[Tuple[str, str]]) -> List[str]:

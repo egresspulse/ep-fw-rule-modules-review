@@ -26,6 +26,7 @@ time per firewall and starts no thread.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import ipaddress
 import json
 import logging
@@ -266,6 +267,8 @@ class PaloAltoPanosAdapter:
             ipaddress.ip_network(entry, strict=False) for entry in address_allow_list
         )
         self._resolver: Resolver = resolver or _system_resolver
+        # Proofs of V1.21 held for this process: firewall, key digest, admin.
+        self._proven: Set[Tuple[str, str, str]] = set()
         self._clock = clock
         self._sleep = sleep
         self._jitter = jitter or secrets.SystemRandom().uniform
@@ -1058,14 +1061,8 @@ class PaloAltoPanosAdapter:
         return [translate.rule_view(entry) for entry in entries]
 
     def _own_commit_job(self, call: _Call) -> Optional[str]:
-        """Return the id of a running commit job of the module's account.
-
-        Without a known administrator name nothing can be attributed, and
-        the answer is None.
-        """
+        """Return the id of a running commit job of the module's account."""
         admin = call.settings.commit_admin
-        if admin is None:
-            return None
         request = xmlapi.jobs_request()
         verdict, answer, _ = self._xml(call, request)
         if not verdict.ok or answer is None:
@@ -1082,16 +1079,36 @@ class PaloAltoPanosAdapter:
     # ------------------------------------------------------------------
 
     def _require_admin(self, call: _Call) -> None:
-        """Refuse a call that would commit without a known administrator.
+        """Prove, before the first commit, that the key is `commit_admin`'s.
 
-        The partial commit names the administrator. With an API key the
-        module cannot learn that name from the firewall, so
-        `vendor_options.commit_admin` is then required.
+        OD-COMMIT-ADMIN: `commit_admin` is required with an API key and must
+        equal the user with a user and password (checked with the context).
+        With an API key the module proves once per process, by the read of
+        V1.21, that the key belongs to that administrator, and fails closed
+        when the read does not prove it: no commit and nothing staged, as
+        this runs before the first write of a call that commits. The proof
+        is held in memory only, for this firewall, key and administrator.
         """
-        if call.settings.commit_admin is None:
-            raise ValidationFailure(
-                "vendor_options.commit_admin is required with an API key"
+        settings = call.settings
+        if settings.credential_kind != "api_key" or settings.api_key is None:
+            return
+        digest = hashlib.sha256(settings.api_key.encode("utf-8")).hexdigest()
+        held = (settings.base_url, digest, settings.commit_admin)
+        if held in self._proven:
+            return
+        request = xmlapi.admin_proof_request()
+        verdict, answer, _ = self._xml(call, request)
+        if not verdict.ok or answer is None:
+            stop = self._stop(verdict, f"{request.label} (V1.21)")
+            raise stop
+        if not xmlapi.admin_proven(answer, settings.commit_admin):
+            detail = (
+                f"vendor_options.commit_admin {settings.commit_admin} is not proved "
+                "to own the API key by the read of verification item V1.21; no "
+                "commit is sent (OD-COMMIT-ADMIN)"
             )
+            raise _Abort(_Failure(VALIDATION, False, detail))
+        self._proven.add(held)
 
     def _require_anchor(self, call: _Call) -> None:
         """End the call with `NOT_FOUND` when the anchor rule is missing.
@@ -1206,7 +1223,7 @@ class PaloAltoPanosAdapter:
         From the moment a commit may have been accepted the call keeps what
         it staged: `keep_staged` stops the undo steps.
         """
-        admin = call.settings.commit_admin or ""
+        admin = call.settings.commit_admin
         verdict, answer, reply = self._xml(call, xmlapi.commit_request(admin))
         if not verdict.ok or answer is None:
             call.keep_staged = call.keep_staged or reply.fate_unknown()

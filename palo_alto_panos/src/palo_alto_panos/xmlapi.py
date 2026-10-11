@@ -208,6 +208,16 @@ def rules_node_request(vsys: str) -> HttpRequest:
     return _post(assumptions.rules_node_query(vsys), "read running rulebase")
 
 
+def admin_proof_request() -> HttpRequest:
+    """Build the read that proves who owns the API key (V1.21 candidate)."""
+    return _post(assumptions.admin_proof_query(), "prove commit administrator")
+
+
+def admin_proven(answer: XmlAnswer, admin: str) -> bool:
+    """Tell whether the candidate read's answer proves `admin` (V1.21)."""
+    return assumptions.admin_proof_holds(answer.root, admin)
+
+
 def extract_key(answer: XmlAnswer) -> Optional[str]:
     """Return the API key of a key answer, or None when it holds none."""
     return _child_text(answer.root, "./result/key")

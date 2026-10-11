@@ -237,7 +237,7 @@ def test_unacceptable_context_is_validation_for_every_method(
 
 
 def test_commit_without_a_known_administrator_is_refused_unsent() -> None:
-    """Section 1.2: with an API key the administrator name must be given."""
+    """OD-COMMIT-ADMIN: with an API key the administrator must be named."""
     ctx = make_context(vendor_options={"rest_version": "v11.1"})
     wire = ScriptedWire([])
     adapter = adapter_with(wire)
@@ -246,6 +246,8 @@ def test_commit_without_a_known_administrator_is_refused_unsent() -> None:
         adapter.remove_block_rule(ctx, RULE),
         adapter.activate(ctx),
         adapter.apply_provider_block(ctx, provider_payload([])),
+        adapter.verify_status(ctx, block_payload()),
+        adapter.health_check(ctx),
     ):
         assert result.error_class == "VALIDATION"
         assert "commit_admin" in (result.error_detail or "")
@@ -524,16 +526,6 @@ def test_rule_already_staged_while_the_module_commits_is_activating() -> None:
         make_context(), block_payload()
     )
     assert (result.state, result.activation_id) == ("activating", "9")
-
-
-def test_staged_rule_without_a_known_administrator_is_staged() -> None:
-    """Without a name no job can be attributed; the job list is not read."""
-    ctx = make_context(vendor_options={"rest_version": "v11.1"})
-    steps = [*ABSENT_IN_FORCE, rest_entries([rule_entry()]), listing(rule_entry())]
-    wire = ScriptedWire(steps)
-    result = adapter_with(wire).verify_status(ctx, block_payload())
-    assert result.state == "staged"
-    assert len(wire.sent) == 4
 
 
 # --- conflicts and reuse ------------------------------------------------------------

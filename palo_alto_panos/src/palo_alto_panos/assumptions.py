@@ -18,7 +18,7 @@ assumptions and live next to the code that uses them.
 
 from __future__ import annotations
 
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 # ---------------------------------------------------------------------------
 # V1.1  The REST version segment each supported PAN-OS release accepts.
@@ -247,6 +247,46 @@ SYSTEM_INFO_PATH = "./result/system"
 SYSTEM_INFO_MODEL = "model"
 SYSTEM_INFO_SERIAL = "serial"
 SYSTEM_INFO_VERSION = "sw-version"
+
+# ---------------------------------------------------------------------------
+# V1.21  Which administrator owns the API key in use.
+# ---------------------------------------------------------------------------
+# OD-COMMIT-ADMIN: before its first commit in a process the module proves by
+# a read that the API key belongs to `commit_admin`, and fails closed (no
+# commit, VALIDATION naming V1.21) when the read does not prove it. No vendor
+# page names a read that tells who owns a key, and the lab has not answered
+# V1.21. The candidate below is the operational command that lists the
+# administrators with a session on the firewall. The reasoning: a request
+# made with an API key runs as that key's administrator, so the answer should
+# list that administrator; the proof holds when the answer lists
+# `commit_admin`. Known weakness: if the same administrator is also signed in
+# elsewhere, or the command lists every account, the answer proves less than
+# ownership; the acceptance suite records what it answers for both lab keys
+# (tests/acceptance, V1.21 probe). Replace ADMIN_PROOF_CMD and
+# `admin_proof_holds` together once the lab has answered; nothing else in
+# the module depends on their form. A user and password needs no such read:
+# the key the module obtained with them is that user's key.
+ADMIN_PROOF_CMD = "<show><admins></admins></show>"
+
+
+def admin_proof_query() -> Tuple[Tuple[str, str], ...]:
+    """Return the query of the V1.21 candidate read (assumed)."""
+    return (("type", "op"), ("cmd", ADMIN_PROOF_CMD))
+
+
+def admin_proof_holds(root: Any, admin: str) -> bool:
+    """Tell whether an answer of the candidate read proves the key's owner.
+
+    `root` is the parsed `response` element. Assumed shape: entries under
+    `result/admins`, each with an `admin` child holding the account name.
+    """
+    names = []
+    for entry in root.findall("./result/admins/entry"):
+        name = entry.findtext("admin")
+        if name is not None:
+            names.append(name.strip())
+    return admin in names
+
 
 # ---------------------------------------------------------------------------
 # UNNUMBERED  Facts the statement of work lists no verification item for.

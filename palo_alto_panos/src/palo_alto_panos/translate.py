@@ -122,7 +122,7 @@ class Settings:
     from_zones: Tuple[str, ...]
     to_zones: Tuple[str, ...]
     log_setting: Optional[str]
-    commit_admin: Optional[str]
+    commit_admin: str
     placement_mode: str
     anchor: Optional[str]
 
@@ -397,10 +397,20 @@ def settings_from_context(ctx: Context) -> Settings:
     if log_setting is not None:
         log_setting = _text(log_setting, "vendor_options.log_setting", limit=63)
     commit_admin = options.get("commit_admin", username)
-    if commit_admin is not None and (
-        not isinstance(commit_admin, str) or not _ADMIN.fullmatch(commit_admin)
-    ):
+    if commit_admin is None:
+        # OD-COMMIT-ADMIN: the module cannot learn the owner of an API key
+        # from the key, so the administrator is named in the context.
+        raise ValidationFailure(
+            "vendor_options.commit_admin is required with an API key"
+        )
+    if not isinstance(commit_admin, str) or not _ADMIN.fullmatch(commit_admin):
         raise ValidationFailure("vendor_options.commit_admin is not a valid name")
+    if username is not None and commit_admin != username:
+        # OD-COMMIT-ADMIN: with a user and password the partial commit names
+        # that user; another name could commit someone else's changes.
+        raise ValidationFailure(
+            "vendor_options.commit_admin must equal credentials.username"
+        )
     mode = ctx.placement.mode
     anchor: Optional[str] = None
     if mode == "before":

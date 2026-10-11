@@ -62,12 +62,12 @@ def test_defaults_of_the_context() -> None:
 
 
 def test_commit_admin_defaults_to_the_user_of_the_credentials() -> None:
-    """Section 1.2: the account that owns the key, when the module knows it."""
+    """Section 1.2, OD-COMMIT-ADMIN: the user's own name; required with a key."""
     assert translate.settings_from_context(password_context()).commit_admin == (
         "ep-firewall-svc"
     )
-    no_admin = settings(vendor_options={"rest_version": "v11.1"})
-    assert no_admin.commit_admin is None
+    with pytest.raises(ValidationFailure, match="required with an API key"):
+        settings(vendor_options={"rest_version": "v11.1"})
 
 
 @pytest.mark.parametrize(

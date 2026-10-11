@@ -15,6 +15,29 @@
   "exchanges": [
     {
       "request": {
+        "method": "POST",
+        "path": "/api/",
+        "query": [
+          [
+            "type",
+            "op"
+          ],
+          [
+            "cmd",
+            "<show><admins></admins></show>"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "text": "<response status='success'><result><admins><entry><admin>ep-firewall-svc</admin><type>API</type></entry></admins></result></response>"
+      }
+    },
+    {
+      "request": {
         "method": "GET",
         "path": "/restapi/v11.1/Policies/SecurityRules",
         "query": [
