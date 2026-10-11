@@ -2209,6 +2209,7 @@ def fixed_rule_refusal(address: IpAddress) -> Optional[str]:
 
 _IPV4_COMPATIBLE = ipaddress.ip_network("::/96")
 _NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
+_IPV4_TRANSLATED = ipaddress.ip_network("::ffff:0:0:0/96")
 
 
 def _embedded_ipv4(address: ipaddress.IPv6Address) -> List[IpAddress]:
@@ -2221,6 +2222,12 @@ def _embedded_ipv4(address: ipaddress.IPv6Address) -> List[IpAddress]:
         found.append(address.sixtofour)
     if address in _IPV4_COMPATIBLE or address in _NAT64_WELL_KNOWN:
         found.append(low)
+    # Security item R2-S-F8: the IPv4-translated prefix and both IPv4
+    # addresses of a Teredo address.
+    if address in _IPV4_TRANSLATED:
+        found.append(low)
+    if address.teredo is not None:
+        found.extend(address.teredo)
     return found
 
 

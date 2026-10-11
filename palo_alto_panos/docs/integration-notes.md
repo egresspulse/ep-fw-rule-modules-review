@@ -46,7 +46,7 @@ adapter = PaloAltoPanosAdapter(
 | `remove_commit_attempts` | `3` | How often a removal repeats a commit refused by a lock or a failed job (OD-REMOVE-UNDO). |
 | `remove_commit_first_delay` | `2.0` | First wait in seconds between those attempts. |
 | `remove_commit_factor` | `2.0` | Each further wait is the last one times this factor. All waits stay inside the deadline. |
-| `address_allow_list` | `()` | Networks (CIDR text) the address of `mgmt_url` must fall in. Empty allows every address the fixed rule allows; the fixed rule always refuses loopback, link-local, unspecified and multicast addresses (OD-ADDR). A refused address is `VALIDATION` before any connection. |
+| `address_allow_list` | `()` | Networks (CIDR text) the address of `mgmt_url` must fall in. Empty allows every address the fixed rule allows; the fixed rule always refuses loopback, link-local, unspecified and multicast addresses (OD-ADDR). A refused address is `VALIDATION` before any connection. An empty allow-list permits private, unique-local and cloud metadata addresses such as `fd00:ec2::254` and `100.100.100.200`: set a non-empty allow-list in production (R2-S-F8). |
 | `resolver` | the system resolver, bounded only by deadline checks before and after the lookup | `Callable[[host, port, seconds_left], List[str]]` returning IP addresses. Pass one with a hard timeout if name lookups must be bounded exactly. Its answer goes through the same address policy. |
 | `clock`, `sleep`, `jitter` | `time.monotonic`, `time.sleep`, a system random source | Injection points for tests. Leave them out. |
 

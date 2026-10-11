@@ -246,3 +246,24 @@ def test_ipv6_forms_carrying_a_refused_ipv4_address_are_refused(address: str) ->
 def test_ipv6_forms_carrying_an_allowed_address_are_not_refused(address: str) -> None:
     """S-I1: no blanket refusal of reserved ranges."""
     assert fixed_rule_refusal(ipaddress.ip_address(address)) is None
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "::ffff:0:127.0.0.1",
+        "::ffff:0:169.254.169.254",
+        "2001:0:7f00:1::",
+        "2001:0:c633:6407::80ff:fffe",
+    ],
+)
+def test_ipv4_translated_and_teredo_forms_of_refused_addresses(address: str) -> None:
+    """R2-S-F8: ::ffff:0:a.b.c.d and both IPv4 addresses of a Teredo address."""
+    assert fixed_rule_refusal(ipaddress.ip_address(address)) is not None, address
+
+
+def test_teredo_with_two_public_addresses_is_not_refused() -> None:
+    """R2-S-F8: no blanket refusal of the Teredo prefix."""
+    assert (
+        fixed_rule_refusal(ipaddress.ip_address("2001:0:c633:6407::3cf6:f8f8")) is None
+    )
