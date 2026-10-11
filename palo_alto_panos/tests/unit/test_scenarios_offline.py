@@ -587,3 +587,45 @@ def test_admin_probe_redacts_before_it_cuts() -> None:
     )
     probe = bench.own.admin_probe([ADMIN])
     assert FAKE_API_KEY[:8] not in probe["message"]
+
+
+def test_a_lock_the_bench_cannot_release_fails_the_session() -> None:
+    """R2-C9: release_lock raises; cleanup reports a lock still held."""
+    bench, fw = fake_bench()
+    bench.begin()
+    bench.take_lock("config")
+    fw.fail(
+        lambda r: r.is_xml("op", "<config-lock><remove>"),
+        WireResponse(
+            200, {}, b"<response status='error'><msg>not yours</msg></response>"
+        ),
+    )
+    with pytest.raises(BenchError, match="config lock not released"):
+        bench.cleanup()
+    assert bench.holds_lock("config")
+    fw.faults.clear()
+    bench.second.release_lock("config")
+    assert bench.cleanup() == {}
+
+
+def test_cleanup_reports_a_lock_still_held() -> None:
+    """R2-C9: a lock held at the end of the clean-up is a leftover."""
+    bench, fw = fake_bench()
+    bench.begin()
+    fw.config_lock = OTHER_ADMIN
+    left = bench.cleanup()
+    assert left == {"holds lock": ["config"]}
+    fw.config_lock = None
+
+
+def test_p7_proves_only_its_own_batch(lab: Bench) -> None:
+    """R2-C9: a rule another scenario left staged is not part of P7's batch."""
+    left = lab.block("left-over", activate=False)
+    assert lab.adapter.apply_block_rule(lab.context(), left).state == "staged"
+    fw = lab.recorder.inner
+    assert isinstance(fw, FakeFirewall)
+    for config in (fw.candidate,):
+        rule = config.rule(left["rule_name"])
+        assert rule is not None
+        rule["disabled"] = "yes"
+    scenarios.p7_staged_batch(lab)

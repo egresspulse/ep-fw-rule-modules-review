@@ -578,9 +578,14 @@ def p6_deleted_by_hand(bench: Bench) -> None:
 
 
 def p7_staged_batch(bench: Bench) -> None:
-    """P7 (OD-ACTIVATE): three staged rules, one activate, one commit."""
-    payloads = [bench.block(f"p7{n}", activate=False) for n in "abc"]
-    ctx = bench.context()
+    """P7 (OD-ACTIVATE): three staged rules, one activate, one commit.
+
+    The batch has a managed prefix of its own (R2-C9), so that rules other
+    scenarios of the run leave behind are not part of what activate()
+    proves.
+    """
+    payloads = [bench.block(f"p7-{n}", activate=False) for n in "abc"]
+    ctx = bench.context(managed_prefix=bench.name("p7"))
     try:
         for payload in payloads:
             expect(bench.adapter.apply_block_rule(ctx, payload), state="staged")

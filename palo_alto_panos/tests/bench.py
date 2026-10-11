@@ -691,7 +691,10 @@ class Client:
     def release_lock(self, kind: str) -> None:
         """Release this account's configuration or commit lock."""
         cmd = f"<request><{kind}-lock><remove></remove></{kind}-lock></request>"
-        self.op(cmd, f"release {kind} lock")
+        answer = self.op(cmd, f"release {kind} lock")
+        if answer.status != "success":
+            # Conformance R2-C9: a lock that stays is never passed over.
+            raise BenchError(f"{kind} lock not released: {answer.text[:200]}")
 
     def lock_holders(self, kind: str) -> str:
         """Return the text of the lock list of a kind."""
@@ -981,6 +984,11 @@ class Bench:
             if self.leftovers():
                 self.own.commit(self.settings.admin)
         left = self.leftovers()
+        # Conformance R2-C9: a lock of the second account still held after
+        # the clean-up fails the session like a leftover name.
+        held = [kind for kind in ("config", "commit") if self.holds_lock(kind)]
+        if held:
+            left["holds lock"] = held
         self.note("cleanup leftovers", left)
         return left
 
