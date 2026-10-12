@@ -773,7 +773,10 @@ class FakeFirewall:
             return xml_answer(
                 "<response status='success'><result>done</result></response>"
             )
-        shown = re.fullmatch(r"<show><(config|commit)-locks></\1-locks></show>", cmd)
+        # The device needs the vsys named (measured on PAN-OS 11.1.15).
+        shown = re.fullmatch(
+            r"<show><(config|commit)-locks><vsys>[^<]+</vsys></\1-locks></show>", cmd
+        )
         if shown is None:
             return None
         kind = shown.group(1)

@@ -701,7 +701,11 @@ class Client:
 
     def lock_holders(self, kind: str) -> str:
         """Return the text of the lock list of a kind."""
-        answer = self.op(f"<show><{kind}-locks></{kind}-locks></show>", "locks")
+        # Measured on PAN-OS 11.1.15: without the vsys the device answers
+        # "Failed to list config locks. vsys not provided".
+        vsys = _xml_literal(self._settings.vsys)
+        cmd = f"<show><{kind}-locks><vsys>{vsys}</vsys></{kind}-locks></show>"
+        answer = self.op(cmd, "locks")
         return ET.tostring(answer.root, encoding="unicode")
 
     def policy_match(self, source: str, destination: str, port: int) -> Optional[str]:
