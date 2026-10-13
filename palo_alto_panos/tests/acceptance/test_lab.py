@@ -174,9 +174,14 @@ def test_p5_missing_vsys_is_never_absent(bench: Bench) -> None:
     scenarios.p5_missing_vsys_is_never_absent(bench)
 
 
-def test_p8_another_administrators_change_stays_staged(bench: Bench) -> None:
-    """P8 (C10): the second administrator's uncommitted change."""
-    scenarios.p8_another_administrators_change_stays_staged(bench)
+def test_p8_blocked_by_another_administrator(bench: Bench) -> None:
+    """P8: blocked by the second administrator; undo_and_retry (default)."""
+    scenarios.p8_blocked_by_another_administrator(bench)
+
+
+def test_p8_blocked_keep_staged(bench: Bench) -> None:
+    """P8: blocked by the second administrator; keep_staged, then enforced."""
+    scenarios.p8_blocked_keep_staged(bench)
 
 
 def test_p6_deleted_by_hand(bench: Bench) -> None:
@@ -205,13 +210,17 @@ def test_p11_authentication(bench: Bench) -> None:
 
 
 def test_p12_transport(bench: Bench) -> None:
-    """P12 (finding 10): TLS with another CA; UNREACHABLE within the deadline.
+    """P12 (finding 10): TLS with another CA; a closed port within the deadline.
 
     The wrong bundle is a public test CA that did not sign the lab's
-    certificate. The refusing URL is the lab's host on a closed port; if a
-    security group drops instead of refusing, the answer is TIMEOUT and
-    PANOS_LAB_REFUSING_URL must name an address that refuses. Then every
-    debug line of a full apply and remove is checked for both keys.
+    certificate. When PANOS_LAB_REFUSING_URL is set, it names an address
+    that refuses, and the answer must be UNREACHABLE. When it is not set,
+    the leg uses the lab's host on port 1; a security group in front of the
+    lab may drop the packets instead of refusing them, so TIMEOUT is
+    accepted as well as UNREACHABLE, and the class observed is recorded in
+    `notes.json` (`p12_closed_port`). Both are retryable and must come
+    within the deadline. Then every debug line of a full apply and remove
+    is checked for both keys.
     """
     settings = bench.settings
     wrong = bench.adapter.health_check(bench.context(ca_pem=LOADABLE_CA_PEM))
@@ -221,10 +230,21 @@ def test_p12_transport(bench: Bench) -> None:
     started = time.monotonic()
     nowhere = quick.health_check(bench.context(mgmt_url=settings.refusing_url))
     elapsed = time.monotonic() - started
-    scenarios.expect(
-        nowhere, succeeded=False, error_class="UNREACHABLE", retryable=True
+    named = bool(os.environ.get("PANOS_LAB_REFUSING_URL"))
+    accepted = ("UNREACHABLE",) if named else ("UNREACHABLE", "TIMEOUT")
+    bench.note(
+        "p12_closed_port",
+        {
+            "url_named": named,
+            "error_class": nowhere.error_class,
+            "elapsed_seconds": round(elapsed, 2),
+        },
     )
-    assert elapsed <= budget, f"UNREACHABLE after {elapsed:.2f} s"
+    assert (
+        nowhere.error_class in accepted
+    ), f"closed port: {nowhere.error_class} is not one of {accepted}"
+    scenarios.expect(nowhere, succeeded=False, retryable=True)
+    assert elapsed <= budget, f"{nowhere.error_class} after {elapsed:.2f} s"
     scenarios.p12_no_key_in_debug_lines(bench)
 
 

@@ -38,7 +38,11 @@ def _fields(kind: type) -> List[str]:
 
 
 def test_rule_result_has_the_fields_of_a7_in_order() -> None:
-    """A.7: the sample's keys, `observed` and `retry_after_seconds` included."""
+    """A.7: the sample's keys, `observed` and `retry_after_seconds` included.
+
+    `committed_for_others` is the field blocked_commit_policy adds
+    (decided by the Client on 2026-10-12).
+    """
     assert _fields(RuleResult) == [
         "request_id",
         "succeeded",
@@ -54,6 +58,7 @@ def test_rule_result_has_the_fields_of_a7_in_order() -> None:
         "observed",
         "retry_after_seconds",
         "vendor_response",
+        "committed_for_others",
     ]
     assert contract.STATE_IN_FORCE_UNPROVEN == "in_force_unproven"
 

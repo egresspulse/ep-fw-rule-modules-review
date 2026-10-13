@@ -49,6 +49,7 @@ def rest_body(
         ("TLS", False),
         ("ACTIVATION_FAILED", True),
         ("ACTIVATION_BLOCKED", True),
+        ("BLOCKED_BY_OTHER_ADMIN", True),
     ],
 )
 def test_retryable_column_of_the_error_class_table(

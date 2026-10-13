@@ -35,6 +35,10 @@ UNREACHABLE = "UNREACHABLE"
 TLS = "TLS"
 ACTIVATION_FAILED = "ACTIVATION_FAILED"
 ACTIVATION_BLOCKED = "ACTIVATION_BLOCKED"
+# The partial commit of the module's administrator was refused because
+# another administrator has uncommitted changes in the same rulebase
+# (blocked_commit_policy, decided by the Client on 2026-10-12).
+BLOCKED_BY_OTHER_ADMIN = "BLOCKED_BY_OTHER_ADMIN"
 VENDOR_ERROR = "VENDOR_ERROR"
 
 # The `retryable` column of the error class table in A.7. VENDOR_ERROR is
@@ -54,6 +58,7 @@ RETRYABLE_BY_CLASS: Dict[str, bool] = {
     TLS: False,
     ACTIVATION_FAILED: True,
     ACTIVATION_BLOCKED: True,
+    BLOCKED_BY_OTHER_ADMIN: True,
 }
 
 
@@ -240,6 +245,9 @@ class RuleResult:
 
     `retry_after_seconds` is set only when the fate of a commit request is
     unknown (OD-COMMIT-UNKNOWN); `observed` is set whenever a rule was read.
+    `committed_for_others` is set only when a full commit was sent under
+    blocked_commit_policy "full_commit_with_consent": the administrators
+    whose changes it committed with the module's own.
     """
 
     request_id: str
@@ -256,6 +264,7 @@ class RuleResult:
     observed: Optional[ObservedRule] = None
     retry_after_seconds: Optional[int] = None
     vendor_response: VendorResponse = field(default_factory=VendorResponse)
+    committed_for_others: Optional[List[str]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Return the JSON object of A.7."""

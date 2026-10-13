@@ -73,6 +73,7 @@ from .classify import (
 from .contract import (
     ACTIVATION_FAILED,
     AUTH_FAILED,
+    BLOCKED_BY_OTHER_ADMIN,
     CONFLICT,
     LOCKED,
     NOT_FOUND,
@@ -165,6 +166,13 @@ WireFactory = Callable[[str, str], Wire]
 Resolver = Callable[[str, int, float], List[str]]
 
 
+# The methods that read blocked_commit_policy; the removals always take
+# their change back when other administrators block the commit.
+_BLOCKED_POLICY_METHODS = frozenset(
+    {"apply_block_rule", "apply_provider_block", "activate"}
+)
+
+
 @dataclass(frozen=True)
 class _Failure:
     """A classified failure on its way to becoming a result.
@@ -222,6 +230,9 @@ class _Call:
     keep_staged: bool = False
     # The names the last commit request was sent for (OD-COMMIT-UNKNOWN).
     committing: Tuple[str, ...] = ()
+    # The administrators whose changes a full commit took along
+    # (blocked_commit_policy full_commit_with_consent).
+    committed_for_others: Optional[List[str]] = None
     undo: List[_Undo] = field(default_factory=list)
     last: VendorResponse = field(default_factory=VendorResponse)
     observed: Optional[ObservedRule] = None
@@ -659,9 +670,15 @@ class PaloAltoPanosAdapter:
         the Rules Engine removes or retries the rules. A commit of unknown
         fate and a job still running keep their own result.
         """
-        if failure.state != STATE_FAILED or failure.retry_after_seconds is not None:
+        # blocked_commit_policy keep_staged ends in state `staged`.
+        named_states = (STATE_FAILED, STATE_STAGED)
+        if failure.state not in named_states or failure.retry_after_seconds is not None:
             return _Abort(failure)
-        if failure.error_class not in (LOCKED, ACTIVATION_FAILED):
+        if failure.error_class not in (
+            LOCKED,
+            ACTIVATION_FAILED,
+            BLOCKED_BY_OTHER_ADMIN,
+        ):
             return _Abort(failure)
         call.deadline = call.overall
         try:
@@ -976,6 +993,7 @@ class PaloAltoPanosAdapter:
             retry_after_seconds=failure.retry_after_seconds,
             vendor_response=call.last,
             observed=call.observed,
+            committed_for_others=call.committed_for_others,
         )
 
     def _done(
@@ -999,6 +1017,7 @@ class PaloAltoPanosAdapter:
             created_objects=[s.name for s in call.undo if s.created_object],
             vendor_response=call.last,
             observed=call.observed,
+            committed_for_others=call.committed_for_others,
         )
 
     def _undo_all(self, call: _Call) -> List[str]:
@@ -1257,9 +1276,17 @@ class PaloAltoPanosAdapter:
         return _returned(translate.observed_rule(view), call)
 
     def _stop(self, verdict: Verdict, step: str) -> _Abort:
-        """Turn a failed verdict into the exception that ends the call."""
+        """Turn a failed verdict into the exception that ends the call.
+
+        A commit blocked by other administrators' changes (code 13) names
+        the administrators and the rule names the device listed, in every
+        method that meets it.
+        """
         error_class = verdict.error_class or VENDOR_ERROR
-        detail = f"{step}: {verdict.detail}" if verdict.detail else step
+        text = verdict.detail
+        if verdict.blocked is not None:
+            text = verdict.blocked.describe()
+        detail = f"{step}: {text}" if text else step
         return _Abort(_Failure(error_class, verdict.retryable, detail))
 
     # ------------------------------------------------------------------
@@ -1566,15 +1593,36 @@ class PaloAltoPanosAdapter:
         """
         admin = call.settings.commit_admin
         call.committing = tuple(staged)
-        verdict, answer, reply = self._xml(call, xmlapi.commit_request(admin))
+        return self._send_commit(call, xmlapi.commit_request(admin), "commit")
+
+    def _send_commit(
+        self, call: _Call, request: HttpRequest, step: str
+    ) -> Optional[str]:
+        """Send one commit request; return the job id, or None for no-op.
+
+        A partial commit refused because of other administrators' changes
+        (code 13) follows blocked_commit_policy (`_blocked`); only
+        "full_commit_with_consent" with the consent field sends the full
+        commit, once, and records whose changes it committed.
+        """
+        verdict, answer, reply = self._xml(call, request)
         if not verdict.ok or answer is None:
             status = reply.status
             unreadable = answer is None and status is not None and 200 <= status < 300
             if reply.fate_unknown() or unreadable:
                 call.keep_staged = True
                 error_class = verdict.error_class or VENDOR_ERROR
-                raise self._unknown_fate(call, error_class, f"commit: {verdict.detail}")
-            raise self._stop(verdict, "commit")
+                raise self._unknown_fate(call, error_class, f"{step}: {verdict.detail}")
+            if verdict.blocked is not None:
+                if step == "commit" and self._full_commit_consented(call):
+                    others = list(verdict.blocked.administrators)
+                    job = self._send_commit(
+                        call, xmlapi.full_commit_request(), "full commit"
+                    )
+                    call.committed_for_others = others
+                    return job
+                raise self._blocked(call, verdict)
+            raise self._stop(verdict, step)
         if xmlapi.nothing_to_commit(answer):
             return None
         job = xmlapi.extract_job_id(answer)
@@ -1585,6 +1633,71 @@ class PaloAltoPanosAdapter:
             detail = "the commit was accepted without a job id"
             raise self._unknown_fate(call, VENDOR_ERROR, detail)
         return job
+
+    def _full_commit_consented(self, call: _Call) -> bool:
+        """Tell whether this call may send the full commit (policy and consent)."""
+        settings = call.settings
+        return (
+            call.method in _BLOCKED_POLICY_METHODS
+            and settings.blocked_commit_policy == translate.BLOCKED_FULL_COMMIT
+            and settings.blocked_commit_consent
+        )
+
+    def _blocked(self, call: _Call, verdict: Verdict) -> _Abort:
+        """End a call whose partial commit other administrators block.
+
+        blocked_commit_policy (decided by the Client on 2026-10-12), read by
+        apply_block_rule, apply_provider_block and activate:
+
+        * "undo_and_retry" (the default): no further commit is sent and the
+          change of this call is taken back through the clean-failure path
+          (`_failed`); state `failed`. activate() stages nothing itself:
+          its batch stays staged and is named (`_batch_failure`).
+        * "keep_staged": no commit is sent and the change stays in the
+          candidate; state `staged`. The next call with activate true
+          retries the commit.
+        * "full_commit_with_consent" without `blocked_commit_consent: true`
+          behaves as "undo_and_retry" and says so.
+
+        Every case is `BLOCKED_BY_OTHER_ADMIN`, `retryable: true`, with the
+        administrators and rule names the device listed. The removals keep
+        "undo_and_retry" whatever the policy: they restore what they deleted.
+        """
+        failure = self._stop(verdict, "commit").failure
+        policy = call.settings.blocked_commit_policy
+        applies = call.method in _BLOCKED_POLICY_METHODS
+        if applies and policy == translate.BLOCKED_KEEP_STAGED:
+            call.keep_staged = True
+            detail = (
+                f"{failure.detail}; blocked_commit_policy keep_staged: no commit "
+                "is sent and the change stays staged; the next call with "
+                "activate true retries the commit"
+            )
+            return _Abort(
+                dataclasses.replace(
+                    failure, retryable=True, detail=detail, state=STATE_STAGED
+                )
+            )
+        note = ""
+        if applies and policy == translate.BLOCKED_FULL_COMMIT:
+            note = (
+                "blocked_commit_policy full_commit_with_consent without "
+                "vendor_options.blocked_commit_consent true behaves as "
+                "undo_and_retry; "
+            )
+        elif not applies and policy != translate.BLOCKED_UNDO_AND_RETRY:
+            note = f"{call.method} always behaves as undo_and_retry; "
+        taken = (
+            "nothing of this call is staged to take back"
+            if call.method == "activate"
+            else "the change of this call is taken back"
+        )
+        detail = (
+            f"{failure.detail}; {note}blocked_commit_policy undo_and_retry: no "
+            f"other commit is sent and {taken}; retry once those administrators "
+            "have committed or reverted their changes"
+        )
+        return _Abort(dataclasses.replace(failure, retryable=True, detail=detail))
 
     def _unknown_fate(
         self, call: _Call, error_class: str, what: str, job: Optional[str] = None
@@ -1637,6 +1750,8 @@ class PaloAltoPanosAdapter:
                 return
             if outcome == JOB_FAILED:
                 call.keep_staged = False
+                # A failed job committed nobody's changes.
+                call.committed_for_others = None
                 failed = activation_failed(f"commit job {job} failed: {view.details}")
                 raise self._stop(failed, "activation")
             if outcome != JOB_RUNNING:

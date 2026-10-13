@@ -4,9 +4,11 @@
 keeps a candidate and a running configuration, answers the REST and XML API
 requests this module sends, and models what the module's tests need: the
 partial commit of one administrator (other administrators' changes stay
-uncommitted), commit jobs, configuration and commit locks held by another
-administrator, the narrow role of section 1.6 (XML `commit` and `op` only),
-and faults injected per request.
+uncommitted; a partial commit is refused with code 13 while another
+administrator has an uncommitted change in the same rulebase, as measured
+on PAN-OS 11.1.15 on 2026-10-11), commit jobs, configuration and commit
+locks held by another administrator, the narrow role of section 1.6 (XML
+`commit` and `op` only), and faults injected per request.
 
 The answers follow the device facts of 2026-10-09 where they exist (the
 "No such node" answer of 72 bytes, the plain-text role refusal of HTTP 403,
@@ -39,6 +41,15 @@ NO_SUCH_NODE = (
 ROLE_REFUSAL = "API Error: Type [{kind}] not authorized for user role."
 LOCK_MESSAGE = "Other administrators are holding device-wide commit locks."
 CONFIG_LOCK_MESSAGE = "configuration is locked by {holder} (config lock)"
+# The refusal of a partial commit while another administrator has an
+# uncommitted change in the same rulebase (PAN-OS 11.1.15, 2026-10-11).
+BLOCKED_HEADER = (
+    "This operation is blocked because of following changes by other " "administrators:"
+)
+BLOCKED_LINE = "{rule} modified by {admin} in vsys {vsys} rulebase security rules"
+BLOCKED_ADVICE = (
+    "To proceed with the operation, please select all of these administrators."
+)
 
 Entry = Dict[str, Any]
 
@@ -98,6 +109,8 @@ class Job:
     result: str
     details: str = ""
     finished: bool = False
+    # A full commit (`<commit></commit>`): every administrator's changes.
+    full: bool = False
 
 
 @dataclass
@@ -237,6 +250,11 @@ class FakeFirewall:
         # Administrators whose role also holds the XML API item `config`
         # (the lab's `ep-fw-api-wide`), whatever `role` says for the rest.
         self.wide_admins: Set[str] = set()
+        # True: a partial commit is refused (code 13) while another
+        # administrator has an uncommitted rule change, as PAN-OS 11.1.15
+        # does. False: the model before that measurement, where the other
+        # administrator's change simply stays uncommitted.
+        self.block_partial_commits = True
 
     # ------------------------------------------------------------------
     # Set-up helpers for tests
@@ -618,7 +636,19 @@ class FakeFirewall:
         )
 
     def _commit(self, admin: str, cmd: str) -> WireOutcome:
-        """Start the partial commit of one administrator."""
+        """Start the partial commit of one administrator, or a full commit."""
+        if cmd == "<commit></commit>":
+            if self.commit_lock not in (None, admin):
+                return xml_answer(
+                    f"<response status='error'><msg><line>{LOCK_MESSAGE}</line>"
+                    "</msg></response>"
+                )
+            if not self.dirty:
+                return xml_answer(
+                    "<response status='success' code='19'>"
+                    "<msg>There are no changes to commit.</msg></response>"
+                )
+            return self._enqueue(admin, full=True)
         found = re.fullmatch(
             r"<commit><partial><admin><member>([^<]*)</member></admin>"
             r"</partial></commit>",
@@ -640,9 +670,35 @@ class FakeFirewall:
                 "<response status='success' code='19'>"
                 "<msg>There are no changes to commit.</msg></response>"
             )
+        blocked = self.blocking_changes(member)
+        if blocked and self.block_partial_commits:
+            lines = [BLOCKED_HEADER]
+            lines += [
+                BLOCKED_LINE.format(rule=name, admin=owner, vsys=self.vsys)
+                for name, owner in blocked
+            ]
+            lines.append(BLOCKED_ADVICE)
+            body = "".join(f"<line>{html.escape(line)}</line>" for line in lines)
+            return xml_answer(
+                f"<response status='error' code='13'><msg>{body}</msg></response>"
+            )
+        return self._enqueue(member)
+
+    def blocking_changes(self, member: str) -> List[Tuple[str, str]]:
+        """Return (rule, administrator) of other administrators' rule changes."""
+        return sorted(
+            (name, owner)
+            for (kind, name), owner in self.dirty.items()
+            if kind == "rule" and owner != member
+        )
+
+    def _enqueue(self, member: str, full: bool = False) -> WireOutcome:
+        """Start a commit job for one administrator's changes (or everyone's)."""
         job_id = str(self.next_job)
         self.next_job += 1
-        self.jobs[job_id] = Job(job_id, member, self.job_polls, self.job_result)
+        self.jobs[job_id] = Job(
+            job_id, member, self.job_polls, self.job_result, full=full
+        )
         return xml_answer(
             "<response status='success' code='19'><result><msg><line>"
             f"Commit job enqueued with jobid {job_id}</line></msg>"
@@ -655,7 +711,9 @@ class FakeFirewall:
             return
         job.finished = True
         if job.result == "OK":
-            self._apply(job.admin)
+            owners = sorted(set(self.dirty.values())) if job.full else [job.admin]
+            for owner in owners:
+                self._apply(owner)
         elif not job.details:
             job.details = "Validation Error: commit failed"
 
