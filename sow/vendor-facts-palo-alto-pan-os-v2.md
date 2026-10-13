@@ -1,6 +1,6 @@
 # Vendor fact sheet 1: Palo Alto Networks PAN-OS API (version 2)
 
-Version 2, 2026-10-10. Version 1 is `1-palo-alto-pan-os.md`. What changed: each fact that a lab firewall confirmed or contradicted carries a line that begins "VERIFIED on PAN-OS 11.1.15, 2026-10-09:" or "CONTRADICTED on PAN-OS 11.1.15, 2026-10-09:", and item 11, "Measured on the lab device", is new. The device was one VM-Series firewall running PAN-OS 11.1.15. Nothing here was seen on PAN-OS 11.2, 12.1 or 12.2. Every other line is the text of version 1, unchanged, with its NOT VERIFIED marks.
+Version 2, 2026-10-10. Version 1 is `1-palo-alto-pan-os.md`. What changed: each fact that a lab firewall confirmed or contradicted carries a line that begins "VERIFIED on PAN-OS 11.1.15, 2026-10-09:" or "CONTRADICTED on PAN-OS 11.1.15, 2026-10-09:", and item 11, "Measured on the lab device", is new. Added 2026-10-13: item 12, the measurements of 2026-10-11 (F1 to F5), each marked "VERIFIED on PAN-OS 11.1.15, 2026-10-11:". The device was one VM-Series firewall running PAN-OS 11.1.15. Nothing here was seen on PAN-OS 11.2, 12.1 or 12.2. Every other line is the text of version 1, unchanged, with its NOT VERIFIED marks.
 
 Compiled 2026-10-09 from the vendor's public documentation. Every item names its source URL; items marked NOT VERIFIED were not found in the vendor's documentation and are to be confirmed in a lab.
 
@@ -381,3 +381,51 @@ What follows from the table:
 (g) Not measured in that session
 
 No request of the rule module was sent: no create of an address object, a service object or a rule, no move, no partial commit by the role's account, no job poll, no lock by a second administrator. The resolution of an FQDN address object was not tested. The names of the fields in the answer of the system information request were not recorded. Items of this sheet that concern those points keep their marks from version 1.
+
+---
+
+**12. MEASURED ON THE LAB DEVICE, 2026-10-11**
+
+PAN-OS 11.1.15 on the VM-Series lab firewall, sandbox account, 2026-10-11. Every entry below was verified by a command on the device; the device text is quoted as the device answered it.
+
+(a) F1. Who owns the key in use (V1.21)
+
+- VERIFIED on PAN-OS 11.1.15, 2026-10-11: the operational command `<show><admins></admins></show>` lists one `entry` per session, each with the children `admin`, `from`, `type`, `session-start`, `idle-for` and `session-expiry`.
+- VERIFIED on PAN-OS 11.1.15, 2026-10-11: a session opened with an API key reads `type` "XML API" (not "API").
+- VERIFIED on PAN-OS 11.1.15, 2026-10-11: the entry of the session that made the request carries an empty `self` child (`<self/>`); no other entry does. The module's V1.21 proof uses the `self`-marked entry: it holds when that entry names `commit_admin` and reads `type` "XML API".
+- Not settled by this entry: whether PAN-OS runs a partial commit that names an administrator other than the one signed in (the second half of V1.21).
+
+(b) F2. After a stop and start
+
+- VERIFIED on PAN-OS 11.1.15, 2026-10-11: after a stop and start the configuration is intact.
+- VERIFIED on PAN-OS 11.1.15, 2026-10-11: for about three minutes after the management web server first answers, a keyed XML API request is answered "API Error: API Key Certificate Not Configured", until the boot-time auto-commit finishes; `<show><jobs><all></all></jobs></show>` then lists that job with type `AutoCom`, status `FIN`, result `OK`.
+- VERIFIED on PAN-OS 11.1.15, 2026-10-11: from power-on to the first keyed answer with status `success` took about 7 minutes.
+- Consequence: a client must wait until a keyed operational request answers with status `success` before any call; the text above in that window is not a refused key.
+
+(c) F3. Listing the locks
+
+- VERIFIED on PAN-OS 11.1.15, 2026-10-11: over the XML API the lock listings need the virtual system named: `<show><config-locks><vsys>vsys1</vsys></config-locks></show>` and `<show><commit-locks><vsys>vsys1</vsys></commit-locks></show>`.
+- VERIFIED on PAN-OS 11.1.15, 2026-10-11: without `<vsys>` the device answers "Failed to list config locks. vsys not provided".
+
+(d) F4. A partial commit blocked by another administrator
+
+- VERIFIED on PAN-OS 11.1.15, 2026-10-11: the partial commit scoped to the module's administrator, `<commit><partial><admin><member>ep-firewall-svc</member></admin></partial></commit>`, is refused while another administrator has uncommitted changes in the same rulebase. The answer has XML API status `error`, code `13`, and the text:
+
+```
+This operation is blocked because of following changes by other administrators:
+<rule> modified by <admin> in vsys vsys1 rulebase security rules
+To proceed with the operation, please select all of these administrators.
+```
+
+- VERIFIED on PAN-OS 11.1.15, 2026-10-11: only a commit that includes those administrators proceeds.
+- Decided rule: OD-COMMIT-BLOCKED, the `blocked_commit_policy` of `palo_alto_panos/docs/integration-notes.md` section 9 (`undo_and_retry` by default, `keep_staged`, `full_commit_with_consent` with `blocked_commit_consent`); statement of work version 2, A.2.7 and 1.5.
+
+(e) F5. The acceptance suite on the device
+
+- VERIFIED on PAN-OS 11.1.15, 2026-10-11: across runs 3 and 5 of that day, 29 of the 33 tests of `tests/acceptance` passed.
+- The four others: the lock scenario in its two cases, config lock and commit lock (the listing without `<vsys>`, fixed by F3, not re-run); P8 (F4, now the policy of OD-COMMIT-BLOCKED); the p12 closed-port leg (the lab's security group drops instead of refusing, so the answer is `TIMEOUT`, not `UNREACHABLE`).
+- VERIFIED on PAN-OS 11.1.15, 2026-10-11: a commit job takes a steady 65 seconds on the VM-Series lab firewall.
+
+(f) The lab, not the device
+
+- Observed 2026-10-11 and not a fact of PAN-OS or of the module: the management security group of the lab admits one client address. A client whose public address changes during a run loses the device, and every request then dies at the TLS handshake. Pin the client's address for a lab run.
