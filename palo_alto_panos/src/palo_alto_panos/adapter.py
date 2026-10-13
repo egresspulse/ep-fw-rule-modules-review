@@ -12,8 +12,10 @@ How a call is kept safe:
 * Every write registers its own undo. When a call fails before a commit has
   been accepted, the undo steps run in reverse order, so the candidate
   configuration is left as the call found it (A.2.8).
-* The only commit the module can build is the partial commit of its own
-  administrator (section 1.5). The module sets and removes no lock, and a
+* The module commits with the partial commit of its own administrator
+  (section 1.5); the full commit is sent only under blocked_commit_policy
+  "full_commit_with_consent" with the consent field, after the partial
+  commit was refused with code 13. The module sets and removes no lock, and a
   lock held by someone else ends the call with `LOCKED` (A.2.7).
 * A transient fault is returned as a result, never raised (A.7). The private
   exception `_Abort` only carries a classified failure from the step that
@@ -63,6 +65,7 @@ from .classify import (
     JOB_FAILED,
     JOB_OK,
     JOB_RUNNING,
+    BlockedCommit,
     Verdict,
     activation_failed,
     classify_failure,
@@ -230,8 +233,9 @@ class _Call:
     keep_staged: bool = False
     # The names the last commit request was sent for (OD-COMMIT-UNKNOWN).
     committing: Tuple[str, ...] = ()
-    # The administrators whose changes a full commit took along
-    # (blocked_commit_policy full_commit_with_consent).
+    # The administrators the device named in its refusal, once a full commit
+    # may have run (blocked_commit_policy full_commit_with_consent); the full
+    # commit takes every pending change along, listed or not.
     committed_for_others: Optional[List[str]] = None
     undo: List[_Undo] = field(default_factory=list)
     last: VendorResponse = field(default_factory=VendorResponse)
@@ -957,6 +961,9 @@ class PaloAltoPanosAdapter:
         candidate configuration would make the two configurations disagree.
         """
         detail = failure.detail
+        # What stays staged or was not undone is the tail of the detail and
+        # survives the cut of OD-SIZE (round 3, S4/C5).
+        tail = ""
         created = [step.name for step in call.undo if step.created_object]
         if failure.staged is not None:
             created = list(failure.staged)
@@ -968,9 +975,7 @@ class PaloAltoPanosAdapter:
             # rule and object of the call that stays staged or in force.
             stays = [step.name for step in call.undo]
             created += [name for name in stays if name not in created]
-            detail = f"{detail}; not undone, stays staged or in force: " + ", ".join(
-                stays
-            )
+            tail = "; not undone, stays staged or in force: " + ", ".join(stays)
         if undone:
             left = self._undo_all(call)
             # OD-UNDO-BUDGET: whatever could not be undone, rule or object,
@@ -978,8 +983,10 @@ class PaloAltoPanosAdapter:
             # staged (OD-BATCH) keeps those names.
             if failure.staged is None:
                 created = left
+            else:
+                created += [name for name in left if name not in created]
             if left:
-                detail = f"{detail}; not undone: {', '.join(left)}"
+                tail = f"; not undone: {', '.join(left)}"
         return RuleResult(
             request_id=call.request_id,
             succeeded=False,
@@ -987,13 +994,14 @@ class PaloAltoPanosAdapter:
             rule_name=call.rule_name,
             retryable=failure.retryable,
             error_class=failure.error_class,
-            error_detail=redact_and_cut(detail, call.secrets, MAX_RETURNED_CHARACTERS),
+            error_detail=_with_tail(detail, tail, call.secrets),
             activation_id=failure.activation_id,
             created_objects=created,
             retry_after_seconds=failure.retry_after_seconds,
             vendor_response=call.last,
             observed=call.observed,
             committed_for_others=call.committed_for_others,
+            may_include_unlisted=_unlisted(call),
         )
 
     def _done(
@@ -1018,6 +1026,7 @@ class PaloAltoPanosAdapter:
             vendor_response=call.last,
             observed=call.observed,
             committed_for_others=call.committed_for_others,
+            may_include_unlisted=_unlisted(call),
         )
 
     def _undo_all(self, call: _Call) -> List[str]:
@@ -1615,13 +1624,11 @@ class PaloAltoPanosAdapter:
                 raise self._unknown_fate(call, error_class, f"{step}: {verdict.detail}")
             if verdict.blocked is not None:
                 if step == "commit" and self._full_commit_consented(call):
-                    others = list(verdict.blocked.administrators)
-                    job = self._send_commit(
-                        call, xmlapi.full_commit_request(), "full commit"
-                    )
-                    call.committed_for_others = others
-                    return job
-                raise self._blocked(call, verdict)
+                    withheld = _full_commit_withheld(verdict.blocked)
+                    if withheld is None:
+                        return self._full_commit(call, verdict.blocked)
+                    raise self._blocked(call, verdict, step, withheld)
+                raise self._blocked(call, verdict, step)
             raise self._stop(verdict, step)
         if xmlapi.nothing_to_commit(answer):
             return None
@@ -1634,6 +1641,37 @@ class PaloAltoPanosAdapter:
             raise self._unknown_fate(call, VENDOR_ERROR, detail)
         return job
 
+    def _full_commit(self, call: _Call, blocked: BlockedCommit) -> Optional[str]:
+        """Send the full commit: every pending change on the device.
+
+        The consent covers all pending changes, listed or not (decided by
+        the owner on round-3 findings S7 and C2 part B).
+        `committed_for_others` names the administrators the device listed,
+        redacted and cut (A.8, OD-SIZE), once the full commit may have run:
+        accepted, or of unknown fate (the detail then says so); the result
+        then carries `may_include_unlisted: true`. It is null after a
+        refusal, after "There are no changes to commit." and after a failed
+        job (round 3, S1, S6, C3).
+        """
+        others = [
+            redact_and_cut(admin, call.secrets, MAX_RETURNED_CHARACTERS)
+            for admin in blocked.administrators
+        ]
+        try:
+            job = self._send_commit(call, xmlapi.full_commit_request(), "full commit")
+        except _Abort as stop:
+            if stop.failure.retry_after_seconds is None:
+                raise
+            call.committed_for_others = others
+            detail = (
+                f"{stop.failure.detail}; the full commit may also have committed "
+                f"the changes of: {', '.join(others)}, and any other change "
+                "pending on the device"
+            )
+            raise _Abort(dataclasses.replace(stop.failure, detail=detail)) from None
+        call.committed_for_others = others if job is not None else None
+        return job
+
     def _full_commit_consented(self, call: _Call) -> bool:
         """Tell whether this call may send the full commit (policy and consent)."""
         settings = call.settings
@@ -1643,8 +1681,14 @@ class PaloAltoPanosAdapter:
             and settings.blocked_commit_consent
         )
 
-    def _blocked(self, call: _Call, verdict: Verdict) -> _Abort:
-        """End a call whose partial commit other administrators block.
+    def _blocked(
+        self,
+        call: _Call,
+        verdict: Verdict,
+        step: str = "commit",
+        withheld: Optional[str] = None,
+    ) -> _Abort:
+        """End a call whose commit other administrators block.
 
         blocked_commit_policy (decided by the Client on 2026-10-12), read by
         apply_block_rule, apply_provider_block and activate:
@@ -1652,34 +1696,51 @@ class PaloAltoPanosAdapter:
         * "undo_and_retry" (the default): no further commit is sent and the
           change of this call is taken back through the clean-failure path
           (`_failed`); state `failed`. activate() stages nothing itself:
-          its batch stays staged and is named (`_batch_failure`).
+          its batch stays staged and is named (`_batch_failure`). What the
+          call met already staged (an earlier keep_staged call) is not its
+          own: it stays staged and is named (round 3, S8).
         * "keep_staged": no commit is sent and the change stays in the
           candidate; state `staged`. The next call with activate true
           retries the commit.
         * "full_commit_with_consent" without `blocked_commit_consent: true`
-          behaves as "undo_and_retry" and says so.
+          behaves as "undo_and_retry" and says so; with it, the full commit
+          is withheld (`withheld` says why) when the device's list is empty
+          or a line did not parse, and a refused full commit ends here too.
 
-        Every case is `BLOCKED_BY_OTHER_ADMIN`, `retryable: true`, with the
-        administrators and rule names the device listed. The removals keep
-        "undo_and_retry" whatever the policy: they restore what they deleted.
+        Every case is `BLOCKED_BY_OTHER_ADMIN`, `retryable: true`. The
+        detail puts the policy outcome before the device's list, so that
+        the cut of OD-SIZE takes the list first (round 3, S4/C5). The
+        removals keep "undo_and_retry" whatever the policy: they restore
+        what they deleted.
         """
-        failure = self._stop(verdict, "commit").failure
+        blocked = verdict.blocked
+        if blocked is None:
+            return self._stop(verdict, step)
+        head = f"{step}: {blocked.summary()}"
+        listed = f"listed: {blocked.listing()}"
         policy = call.settings.blocked_commit_policy
         applies = call.method in _BLOCKED_POLICY_METHODS
         if applies and policy == translate.BLOCKED_KEEP_STAGED:
             call.keep_staged = True
             detail = (
-                f"{failure.detail}; blocked_commit_policy keep_staged: no commit "
-                "is sent and the change stays staged; the next call with "
-                "activate true retries the commit"
+                f"{head}; blocked_commit_policy keep_staged: no commit is sent "
+                "and the change stays staged; the next call with activate true "
+                f"retries the commit; {listed}"
             )
-            return _Abort(
-                dataclasses.replace(
-                    failure, retryable=True, detail=detail, state=STATE_STAGED
-                )
-            )
+            return _Abort(_Failure(BLOCKED_BY_OTHER_ADMIN, True, detail, STATE_STAGED))
         note = ""
-        if applies and policy == translate.BLOCKED_FULL_COMMIT:
+        if step == "full commit":
+            note = (
+                "blocked_commit_policy full_commit_with_consent: the full commit "
+                "was refused too, so the call behaves as undo_and_retry; "
+            )
+        elif withheld is not None:
+            note = (
+                "blocked_commit_policy full_commit_with_consent: the full commit "
+                f"is withheld because {withheld}, so the call behaves as "
+                "undo_and_retry; "
+            )
+        elif applies and policy == translate.BLOCKED_FULL_COMMIT:
             note = (
                 "blocked_commit_policy full_commit_with_consent without "
                 "vendor_options.blocked_commit_consent true behaves as "
@@ -1687,17 +1748,23 @@ class PaloAltoPanosAdapter:
             )
         elif not applies and policy != translate.BLOCKED_UNDO_AND_RETRY:
             note = f"{call.method} always behaves as undo_and_retry; "
+        own = {step_.name for step_ in call.undo}
         taken = (
-            "nothing of this call is staged to take back"
-            if call.method == "activate"
-            else "the change of this call is taken back"
+            "the change of this call is taken back"
+            if own and call.method != "activate"
+            else "nothing of this call is staged to take back"
         )
+        before = [name for name in call.committing if name not in own]
+        kept = ""
+        if before and call.method != "activate":
+            kept = "; staged before this call and left staged: " + ", ".join(before)
         detail = (
-            f"{failure.detail}; {note}blocked_commit_policy undo_and_retry: no "
-            f"other commit is sent and {taken}; retry once those administrators "
-            "have committed or reverted their changes"
+            f"{head}; {note}blocked_commit_policy undo_and_retry: no other "
+            f"commit is sent and {taken}{kept}; retry once those administrators "
+            f"have committed or reverted their changes; {listed}"
         )
-        return _Abort(dataclasses.replace(failure, retryable=True, detail=detail))
+        staged = tuple(before) if before and call.method != "activate" else None
+        return _Abort(_Failure(BLOCKED_BY_OTHER_ADMIN, True, detail, staged=staged))
 
     def _unknown_fate(
         self, call: _Call, error_class: str, what: str, job: Optional[str] = None
@@ -2534,6 +2601,43 @@ def _positive_seconds(value: float, name: str) -> float:
     if not math.isfinite(seconds) or seconds <= 0:
         raise ValueError(f"{name} must be positive and finite")
     return seconds
+
+
+def _unlisted(call: _Call) -> Optional[bool]:
+    """Return `may_include_unlisted`: true whenever a full commit may have run.
+
+    The full commit commits every pending change on the device, not only
+    the changes the device listed in its refusal (round 3, S7 and C2 B).
+    """
+    return True if call.committed_for_others is not None else None
+
+
+def _with_tail(detail: str, tail: str, secrets: Set[str]) -> str:
+    """Redact and cut a detail so that its tail survives the cut (OD-SIZE).
+
+    The tail names what stays staged or was not undone (A.2.8); the head,
+    which may hold a long list a device sent, is cut to the room left.
+    """
+    end = redact_and_cut(tail, secrets, MAX_RETURNED_CHARACTERS)
+    room = MAX_RETURNED_CHARACTERS - len(end)
+    return redact_and_cut(detail, secrets, room) + end
+
+
+def _full_commit_withheld(blocked: BlockedCommit) -> Optional[str]:
+    """Say why the full commit must not be sent for this list, or None.
+
+    The full commit names in `committed_for_others` the administrators the
+    device listed; it is sent only when that list can be read whole: at
+    least one change, every line parsed, and no more entries than OD-SIZE
+    allows (round 3, S1, S2, S3, C2).
+    """
+    if not blocked.changes:
+        return "the device listed no change"
+    if not blocked.complete:
+        return "a line of the device's list could not be read"
+    if len(blocked.changes) > MAX_LIST_ENTRIES:
+        return f"the device listed more than {MAX_LIST_ENTRIES} changes"
+    return None
 
 
 def _outcome(result: RuleResult) -> Dict[str, Any]:

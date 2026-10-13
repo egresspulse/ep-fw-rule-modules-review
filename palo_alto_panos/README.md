@@ -98,7 +98,7 @@ REST paths are `/restapi/<rest_version>/...` with `location=vsys&vsys=<vsys>`. X
 | `activate` | V1.21 proof read (API key, once); REST list; partial commit and job; REST list and node read, and every managed rule is checked in force (OD-ACTIVATE) |
 | `close` | none; keys held for that firewall are forgotten |
 
-The commit is always `type=commit&action=partial&cmd=<commit><partial><admin><member>NAME</member></admin></partial></commit>`. The module contains no function that builds a full or forced commit, and none that sets, removes or reads a lock.
+The commit is `type=commit&action=partial&cmd=<commit><partial><admin><member>NAME</member></admin></partial></commit>`. The one exception is the full commit (`type=commit&cmd=<commit></commit>`), sent only under `blocked_commit_policy: full_commit_with_consent` with `blocked_commit_consent: true` after the partial commit was refused with code 13 (see below). The module contains no function that builds a forced commit, and none that sets, removes or reads a lock.
 
 `rule_id` of a block rule is its name; of a provider block, the deny rule's name (OD-PROVIDER-ID).
 
@@ -111,7 +111,7 @@ The commit is always `type=commit&action=partial&cmd=<commit><partial><admin><me
 - A commit job that failed is `ACTIVATION_FAILED` and the call's staged changes are undone; `activate()` leaves the batch staged and names it (OD-BATCH).
 - What the undo cannot finish within the deadline is named in `error_detail` and `created_objects` (OD-UNDO-BUDGET).
 
-**Blocked by another administrator.** PAN-OS 11.1.15 refuses the module's partial commit (XML code 13, measured 2026-10-11) while another administrator has uncommitted changes in the same rulebase. The module returns `BLOCKED_BY_OTHER_ADMIN`, `retryable: true`, with the administrators and rule names the device listed in `error_detail`, and follows `vendor_options.blocked_commit_policy` (decided 2026-10-12): `undo_and_retry` (the default) takes the call's change back and sends no further commit (`state: failed`); `keep_staged` leaves it in the candidate (`state: staged`) for the next call with `activate: true`; `full_commit_with_consent` sends one full commit only when `blocked_commit_consent` is `true`, and the result then names the other administrators in `committed_for_others` (without the consent it behaves as `undo_and_retry`). `apply_block_rule`, `apply_provider_block` and `activate()` read the policy; the removals always take their change back. The platform's part (retry record, notification) is in `docs/integration-notes.md`, section 9.
+**Blocked by another administrator.** PAN-OS 11.1.15 refuses the module's partial commit (XML code 13, measured 2026-10-11) while another administrator has uncommitted changes in the same rulebase. The module returns `BLOCKED_BY_OTHER_ADMIN`, `retryable: true`, with the administrators and rule names the device listed in `error_detail`, and follows `vendor_options.blocked_commit_policy` (decided 2026-10-12): `undo_and_retry` (the default) takes the call's change back and sends no further commit (`state: failed`); `keep_staged` leaves it in the candidate (`state: staged`) for the next call with `activate: true`; `full_commit_with_consent` sends one full commit only when `blocked_commit_consent` is `true`; the consent covers every pending change on the device, and the result then names in `committed_for_others` the administrators the device listed in its refusal, with `may_include_unlisted: true` because changes the device did not list are committed too (without the consent it behaves as `undo_and_retry`; the full commit is also withheld when the device's list is empty or a line of it cannot be read). `apply_block_rule`, `apply_provider_block` and `activate()` read the policy; the removals always take their change back. The platform's part (retry record, notification) is in `docs/integration-notes.md`, section 9.
 
 ## Limits
 
@@ -146,7 +146,7 @@ The default run deselects the `lab` marker (and the retired `integration` marker
 The one command, from this folder:
 
 ```
-PANOS_LAB_URL=https://<address> PANOS_LAB_CA_FILE=<lab CA PEM> PANOS_LAB_KEY_FILE=<file with the narrow key> PANOS_LAB_WIDE_KEY_FILE=<file with the wide key> pytest -m lab -W error -p no:cacheprovider tests/acceptance
+PANOS_LAB_URL=https://<address> PANOS_LAB_CA_FILE=<lab CA PEM> PANOS_LAB_KEY_FILE=<file with the narrow key> PANOS_LAB_WIDE_KEY_FILE=<file with the wide key> PANOS_LAB_REFUSING_URL=https://<management address>:8443 pytest -m lab -W error -p no:cacheprovider tests/acceptance
 ```
 
 | Variable | Default | Meaning |
@@ -155,6 +155,7 @@ PANOS_LAB_URL=https://<address> PANOS_LAB_CA_FILE=<lab CA PEM> PANOS_LAB_KEY_FIL
 | `PANOS_LAB_CA_FILE` | required | PEM of the CA that signed its certificate |
 | `PANOS_LAB_KEY_FILE` | required | File with the API key of the narrow role (`ep-fw-api`) |
 | `PANOS_LAB_WIDE_KEY_FILE` | required | File with the API key of the wide role (`ep-fw-api-wide`), the "second administrator" |
+| `PANOS_LAB_REFUSING_URL` | required | https URL of a port the firewall refuses, such as `https://<management address>:8443`; P12 expects `UNREACHABLE` only, retryable, within the deadline |
 | `PANOS_LAB_ADMIN` | `ep-firewall-svc` | Account of the narrow key |
 | `PANOS_LAB_WIDE_ADMIN` | `ep-firewall-svc-wide` | Account of the wide key |
 | `PANOS_LAB_REST_VERSION` | `v11.1` | |
@@ -166,7 +167,6 @@ PANOS_LAB_URL=https://<address> PANOS_LAB_CA_FILE=<lab CA PEM> PANOS_LAB_KEY_FIL
 | `PANOS_LAB_FQDN` | `blocked.acceptance.example` | Test FQDN destination |
 | `PANOS_LAB_DEADLINE_SECONDS` | `120` | Deadline of the adapter under test |
 | `PANOS_LAB_JOB_SECONDS` | `600` | Longest wait for a commit of the suite itself |
-| `PANOS_LAB_REFUSING_URL` | `https://<host>:1` | A URL whose port refuses connections (P12) |
 | `PANOS_LAB_RECORD_DIR` | `tests/recordings/lab` | Recordings go to `<run id>/` inside |
 
 A missing required variable fails every lab test with the list of what is missing; nothing is skipped. Around the whole session the suite exports the running configuration before the first test and after the clean-up, compares the parts outside the run, writes `export-before.sanitized.xml`, `export-after.sanitized.xml` and `export-outside-run.diff` (every hash, key and password value replaced by REMOVED) into the run's folder, and searches every recorded file and log line for both keys in every A.8 spelling.
