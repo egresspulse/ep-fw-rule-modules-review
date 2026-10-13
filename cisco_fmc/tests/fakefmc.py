@@ -146,6 +146,8 @@ class FakeFmc:
         self.faults: List[Fault] = []
         self.received: List[Request] = []
         self.server_version = "7.4.2 (build 172)"
+        # The largest page the fake serves (the vendor's is 1,000).
+        self.page_cap = 1000
         self.policy_id = self.add_policy(POLICY)
         for zone in ("inside", "outside"):
             self.zones.append(
@@ -424,7 +426,7 @@ class FakeFmc:
         """Answer one page of a list, with the documented paging."""
         try:
             offset = int(request.query.get("offset", "0"))
-            limit = min(int(request.query.get("limit", "25")), 1000)
+            limit = min(int(request.query.get("limit", "25")), self.page_cap)
         except ValueError:
             return error(400, "Invalid query parameters.")
         items = [copy.deepcopy(entry) for entry in entries[offset : offset + limit]]
