@@ -174,9 +174,9 @@ def test_p5_missing_vsys_is_never_absent(bench: Bench) -> None:
     scenarios.p5_missing_vsys_is_never_absent(bench)
 
 
-def test_p8_another_administrators_change_stays_staged(bench: Bench) -> None:
-    """P8 (C10): the second administrator's uncommitted change."""
-    scenarios.p8_another_administrators_change_stays_staged(bench)
+def test_p8_blocked_by_another_administrator(bench: Bench) -> None:
+    """P8: blocked by the second administrator; undo_and_retry (default)."""
+    scenarios.p8_blocked_by_another_administrator(bench)
 
 
 def test_p6_deleted_by_hand(bench: Bench) -> None:

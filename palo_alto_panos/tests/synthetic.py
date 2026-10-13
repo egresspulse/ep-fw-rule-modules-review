@@ -319,6 +319,16 @@ def _commit_lock(fw: FakeFirewall) -> None:
     fw.commit_lock = OTHER_ADMIN
 
 
+def _other_admin_staged(fw: FakeFirewall) -> None:
+    """A second administrator has an uncommitted rule in the same rulebase."""
+    fw.stage_as(
+        OTHER_ADMIN,
+        lambda config: config.rules.append(
+            allow_rule("change-of-admin2", action="deny", disabled="yes")
+        ),
+    )
+
+
 def _expired_key(fw: FakeFirewall) -> None:
     """Every REST request is refused as unauthorized."""
     fw.fail(
@@ -378,6 +388,15 @@ SCENARIOS: List[Scenario] = [
         ["V1.1", "V1.2", "V1.3", "V1.7"],
         lambda a: a.apply_block_rule(BEFORE, block_payload(activate=False)),
         _anchor,
+    ),
+    Scenario(
+        "apply_block_rule_blocked",
+        "the partial commit is refused (code 13) because a second administrator "
+        "has an uncommitted rule in the same rulebase: blocked_commit_policy "
+        "undo_and_retry, BLOCKED_BY_OTHER_ADMIN, staged changes deleted",
+        ["V1.1", "V1.2", "V1.3", "V1.7"],
+        lambda a: a.apply_block_rule(API, block_payload()),
+        _other_admin_staged,
     ),
     Scenario(
         "apply_block_rule_clean_failure",

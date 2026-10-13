@@ -539,10 +539,8 @@ def p5_missing_vsys_is_never_absent(bench: Bench) -> None:
     assert bench.recorder.writes() == []
 
 
-def p8_another_administrators_change_stays_staged(bench: Bench) -> None:
-    """P8 (C10): a block is enforced; the other change stays uncommitted."""
-    other = bench.name("p8", "other")
-    payload = bench.block("p8")
+def _stage_other_rule(bench: Bench, other: str) -> None:
+    """Stage a disabled rule as the second administrator, uncommitted."""
     bench.second.create_rule(
         {
             "@name": other,
@@ -556,15 +554,42 @@ def p8_another_administrators_change_stays_staged(bench: Bench) -> None:
             "disabled": "yes",
         }
     )
+
+
+def p8_blocked_by_another_administrator(bench: Bench) -> None:
+    """P8 (blocked_commit_policy, default undo_and_retry).
+
+    PAN-OS 11.1.15 refuses the module's partial commit (code 13) while the
+    second administrator has an uncommitted change in the same rulebase.
+    The default policy takes the call's own change back and sends no other
+    commit: failed, BLOCKED_BY_OTHER_ADMIN, retryable, the administrator and
+    the rule named, nothing of the run left in the candidate, and the
+    second administrator's change still staged and not in force.
+    """
+    other = bench.name("p8", "other")
+    payload = bench.block("p8")
+    _stage_other_rule(bench, other)
     try:
         result = bench.adapter.apply_block_rule(bench.context(), payload)
-        expect(result, succeeded=True, state="enforced")
+        expect(
+            result,
+            succeeded=False,
+            state="failed",
+            error_class="BLOCKED_BY_OTHER_ADMIN",
+            retryable=True,
+            activation_id=None,
+        )
+        detail = result.error_detail or ""
+        assert bench.settings.wide_admin in detail, detail
+        assert other in detail, detail
+        gone(bench, everything_of(bench, payload))
         assert bench.own.candidate("rule", other) is not None
         assert other not in running_order(bench)
+        assert payload["rule_name"] not in running_order(bench)
     finally:
-        remove_quietly(bench, payload["rule_name"])
         bench.second.delete("rule", other)
         bench.second_commit()
+        remove_quietly(bench, payload["rule_name"])
 
 
 def p6_deleted_by_hand(bench: Bench) -> None:

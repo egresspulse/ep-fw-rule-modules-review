@@ -73,6 +73,7 @@ from .classify import (
 from .contract import (
     ACTIVATION_FAILED,
     AUTH_FAILED,
+    BLOCKED_BY_OTHER_ADMIN,
     CONFLICT,
     LOCKED,
     NOT_FOUND,
@@ -661,7 +662,11 @@ class PaloAltoPanosAdapter:
         """
         if failure.state != STATE_FAILED or failure.retry_after_seconds is not None:
             return _Abort(failure)
-        if failure.error_class not in (LOCKED, ACTIVATION_FAILED):
+        if failure.error_class not in (
+            LOCKED,
+            ACTIVATION_FAILED,
+            BLOCKED_BY_OTHER_ADMIN,
+        ):
             return _Abort(failure)
         call.deadline = call.overall
         try:
@@ -1257,9 +1262,17 @@ class PaloAltoPanosAdapter:
         return _returned(translate.observed_rule(view), call)
 
     def _stop(self, verdict: Verdict, step: str) -> _Abort:
-        """Turn a failed verdict into the exception that ends the call."""
+        """Turn a failed verdict into the exception that ends the call.
+
+        A commit blocked by other administrators' changes (code 13) names
+        the administrators and the rule names the device listed, in every
+        method that meets it.
+        """
         error_class = verdict.error_class or VENDOR_ERROR
-        detail = f"{step}: {verdict.detail}" if verdict.detail else step
+        text = verdict.detail
+        if verdict.blocked is not None:
+            text = verdict.blocked.describe()
+        detail = f"{step}: {text}" if text else step
         return _Abort(_Failure(error_class, verdict.retryable, detail))
 
     # ------------------------------------------------------------------
@@ -1574,6 +1587,8 @@ class PaloAltoPanosAdapter:
                 call.keep_staged = True
                 error_class = verdict.error_class or VENDOR_ERROR
                 raise self._unknown_fate(call, error_class, f"commit: {verdict.detail}")
+            if verdict.blocked is not None:
+                raise self._blocked(call, verdict)
             raise self._stop(verdict, "commit")
         if xmlapi.nothing_to_commit(answer):
             return None
@@ -1585,6 +1600,29 @@ class PaloAltoPanosAdapter:
             detail = "the commit was accepted without a job id"
             raise self._unknown_fate(call, VENDOR_ERROR, detail)
         return job
+
+    def _blocked(self, call: _Call, verdict: Verdict) -> _Abort:
+        """End a call whose partial commit other administrators block.
+
+        blocked_commit_policy "undo_and_retry" (the default, decided by the
+        Client on 2026-10-12): no further commit is sent, and the change of
+        this call is taken back through the clean-failure path (`_failed`),
+        so the candidate holds nothing of it; `retryable: true`. activate()
+        stages nothing itself: its batch stays staged and is named
+        (`_batch_failure`).
+        """
+        failure = self._stop(verdict, "commit").failure
+        taken = (
+            "nothing of this call is staged to take back"
+            if call.method == "activate"
+            else "the change of this call is taken back"
+        )
+        detail = (
+            f"{failure.detail}; blocked_commit_policy undo_and_retry: no other "
+            f"commit is sent and {taken}; retry once those administrators have "
+            "committed or reverted their changes"
+        )
+        return _Abort(dataclasses.replace(failure, retryable=True, detail=detail))
 
     def _unknown_fate(
         self, call: _Call, error_class: str, what: str, job: Optional[str] = None
