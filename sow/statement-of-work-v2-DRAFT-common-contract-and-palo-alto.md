@@ -4,7 +4,7 @@
 |---|---|
 | Client | EgressPulse |
 | Builder | The external programmer engaged under this statement of work |
-| Document status | Working draft, version 2, 2026-10-10 |
+| Document status | Working draft, version 2, 2026-10-10; lab facts of 2026-10-11 and decision OD-COMMIT-BLOCKED of 2026-10-12 folded in on 2026-10-13 |
 | Delivery order | 1. Palo Alto Networks, 2. Cisco, 3. Fortinet, 4. Check Point |
 | Deliverable form | One independent plug-in module per vendor, written in Python, with tests, recorded API exchanges and documentation |
 | Attached | `PYTHON.md`, the Client's Python coding conventions |
@@ -21,6 +21,8 @@ Changes from version 1 (every source item, with the section where it landed, is 
 - PAN-OS: verification items V1.4 and V1.8 are VERIFIED, V1.1 and V1.11 in part; items V1.12 to V1.21 are new: 1.6.
 - Acceptance criteria and required evidence are rewritten so that a passing test proves its criterion; a skipped test is a failed test: A.9, A.10, 1.6.
 - 16 questions were decided by the Client on 2026-10-11. Each decision stands where its rule belongs, marked `DECIDED`.
+- A 17th, OD-COMMIT-BLOCKED, was decided on 2026-10-12: what the module does when the device refuses its scoped activation because of other administrators' uncommitted changes: A.2.7, A.7, 1.5.
+- The lab facts of 2026-10-11 (PAN-OS 11.1.15): V1.21 VERIFIED (1.2, 1.6); the wait after a restart (1.3); the lock listing needs the virtual system (1.5); the blocked partial commit (1.5).
 
 The full statement of work has five parts; this file holds Part A and Part 1 only. Part A is the common contract and is attached to every vendor statement of work. Parts 1 to 4 are the vendor statements of work, each complete in itself when read together with Part A. A vendor module is accepted on its own; no module depends on another.
 
@@ -43,6 +45,14 @@ The Builder delivers the vendor module as standalone code. The Client integrates
 5. **Query before write.** Before it creates a rule the module reads the firewall for a rule of that name. A rule already present that matches the payload (A.2.14) is success with `already_present: true`; no rule and no object is written. A rule present under that name that does not match (A.2.14) is error class `CONFLICT`; nothing is written. When the matching rule is not yet in force and `activate` is true, the module must run the activation step and the read-back of A.2.6 in that same call. That call must end in `enforced`, in `in_force_unproven` (A.7) or in a failure. It must not return success with state `staged`.
 6. **Read back after activation.** A rule is reported as `enforced` only after the module has read it back from the firewall by name after the vendor's activation step (commit, deploy, publish and install, or immediate) has finished successfully, and only when the rule read back matches the payload (A.2.14). When the activation step finished successfully and the read-back did not complete, the module must return state `in_force_unproven` (A.7). In that case the module must not undo the change.
 7. **A person always wins.** The module never takes, breaks or overrides a configuration lock, a commit lock, a policy lock or a session that a person holds. A lock held by someone else is error class `LOCKED` with `retryable: true`. The module never activates another administrator's pending changes where the vendor's interface allows the two to be separated; where it does not, the vendor part of this document states the required behavior.
+
+   > OD-COMMIT-BLOCKED, DECIDED by the Client, 2026-10-12. When the device refuses an activation scoped to the module's own administrator because other administrators have uncommitted changes that the device will not separate from the module's, the call ends with error class `BLOCKED_BY_OTHER_ADMIN`, `retryable: true`, and an `error_detail` that names the administrators and the objects the device listed (redacted as A.8 requires). What the module then does is set by the context field `vendor_options.blocked_commit_policy`:
+   >
+   > - `undo_and_retry` (the default, also when the field is absent): the module removes its own staged change of that call through the clean-failure path of A.2.8 and sends no further activation request; `state: failed`.
+   > - `keep_staged`: the module leaves its change staged and sends no further activation request; `state: staged`, `succeeded: false`. The next call with `activate: true` retries the activation.
+   > - `full_commit_with_consent`: only when the context also carries `vendor_options.blocked_commit_consent: true`, the module sends one activation that includes the other administrators' changes, waits for it, reads back as A.2.6 requires, and names those administrators in the result field `committed_for_others`. Without that consent it behaves as `undo_and_retry` and says so in `error_detail`.
+   >
+   > Any other value of either field is `VALIDATION`. The module never sends an activation that includes another administrator's changes under the first two policies, and never without the consent field. `activate()` and `verify_status()` that meet the refusal return the same class. The vendor part states how the device signals the refusal.
 8. **Clean failure.** When a call fails part of the way, the module removes the objects it created for that call and nothing else, and discards its own staged, uncommitted changes. No object created by the module outlives the last rule that uses it.
 
    > OD-UNDO-BUDGET, DECIDED by the Client, 2026-10-11: option (a). Every call that writes keeps a share of its deadline for its undo steps (a constant the Client sets at integration, default 20 percent): the forward steps stop when only that share is left. Whatever the module could not undo is named in `error_detail` and in `created_objects`.
@@ -149,7 +159,7 @@ A write through a vendor's interface is not always in force when the write retur
 
 | Vendor | Is a write in force at once? | Activation step the module must run | How the module knows it finished | Whose changes the step activates |
 |---|---|---|---|---|
-| Palo Alto Networks (PAN-OS) | No. A write changes the candidate configuration only. | A commit through the XML API, always the partial commit limited to the module's own administrator (1.3, 1.5) | The commit returns a job id; the module polls the job to its end | The module's own only |
+| Palo Alto Networks (PAN-OS) | No. A write changes the candidate configuration only. | A commit through the XML API, always the partial commit limited to the module's own administrator (1.3, 1.5) | The commit returns a job id; the module polls the job to its end | The module's own only; others' only under OD-COMMIT-BLOCKED with consent (A.2.7, 1.5) |
 | Cisco (Management Center) | No. A write changes the policy on the Management Center only. | A deployment request for each target device (2.3, 2.5) | The request returns a task id; the module polls the task to its end | Every pending change of the device, including other administrators'; governed by `deploy_policy` (2.5) |
 | Fortinet (FortiOS) | Yes. | None. `activate()` succeeds without a request (3.5). | The write's own answer, then the read-back | Not applicable |
 | Check Point (Management API) | No. A write is private to the module's session. | Two steps: `publish`, then `install-policy` on the target gateways (4.3, 4.5) | Each returns a task id; the module polls each task to its end | Publish: the module's own session only. Install: everything published to the policy package at that moment |
@@ -232,9 +242,12 @@ The provider block payload of A.4.7 has the same fields, with `source` replaced 
   "created_objects": ["EP-src-10.100.5.194", "EP-dst-api.anthropic.com"],
   "observed": null,
   "retry_after_seconds": null,
-  "vendor_response": {"http_status": 200, "vendor_code": null, "excerpt": ""}
+  "vendor_response": {"http_status": 200, "vendor_code": null, "excerpt": ""},
+  "committed_for_others": null
 }
 ```
+
+`committed_for_others` is null, or the list of administrators whose changes an activation took along under `blocked_commit_policy: full_commit_with_consent` (OD-COMMIT-BLOCKED, A.2.7).
 
 `state` is one of `enforced`, `staged`, `activating`, `absent`, `in_force_unproven`, `failed`. A transient vendor fault is never raised as an exception: it is returned as `succeeded: false` with `retryable: true`. An exception is allowed only for a programming error in the caller, and the only such error is a missing required field of the context. Every other value of the context or of a payload that the module cannot accept, whatever its type or size, is `VALIDATION`. Every answer of the firewall that the module cannot read is `VENDOR_ERROR`, returned after the undo steps of A.2.8.
 
@@ -261,6 +274,7 @@ The provider block payload of A.4.7 has the same fields, with `source` replaced 
 | `TLS` | The server certificate did not verify against the supplied CA bundle | false |
 | `ACTIVATION_FAILED` | The vendor's commit, deploy or install step reported failure | true |
 | `ACTIVATION_BLOCKED` | The rule is staged, and the vendor's activation step would also activate changes made by someone else (A.2.7) | true |
+| `BLOCKED_BY_OTHER_ADMIN` | The device refused the activation scoped to the module's administrator because of other administrators' uncommitted changes (OD-COMMIT-BLOCKED, A.2.7) | true |
 | `VENDOR_ERROR` | Any other vendor response the module does not recognise (5xx is retryable, the rest is not) | by status |
 
 ### Retry inside a call
@@ -328,8 +342,10 @@ Rules Engine --(payload A.6)--> palo_alto_panos module --(HTTPS)--> PAN-OS manag
 | `to_zones` | `["any"]` | Destination zones of the rule |
 | `log_setting` | none | Name of an existing log forwarding profile to attach to the rule |
 | `commit_admin` | the account that owns the key | Administrator name used in the partial commit |
+| `blocked_commit_policy` | `undo_and_retry` | `undo_and_retry`, `keep_staged` or `full_commit_with_consent` (OD-COMMIT-BLOCKED, A.2.7; 1.5) |
+| `blocked_commit_consent` | `false` | A bool; must be `true` for `full_commit_with_consent` to send a full commit |
 
-> OD-COMMIT-ADMIN, DECIDED by the Client, 2026-10-11: option (a). `commit_admin` is required with `api_key`, and with `user_password` it must equal `username` (any other value is `VALIDATION`). Before its first commit in a process the module proves by a read that the key belongs to that administrator. The read is verification item V1.21; until the lab answers it, the module uses the candidate read named in its file of assumptions and the acceptance suite records the answer.
+> OD-COMMIT-ADMIN, DECIDED by the Client, 2026-10-11: option (a). `commit_admin` is required with `api_key`, and with `user_password` it must equal `username` (any other value is `VALIDATION`). Before its first commit in a process the module proves by a read that the key belongs to that administrator. The read is verification item V1.21, VERIFIED on PAN-OS 11.1.15, 2026-10-11: the operational command `<show><admins></admins></show>` lists one entry per session with `admin`, `from`, `type`, `session-start`, `idle-for` and `session-expiry`; a session opened with an API key reads `type` "XML API" (not "API"); the entry of the session that made the request carries an empty `self` child, and no other entry does. The proof holds when the entry marked `self` names `commit_admin` and is an XML API session.
 
 Object model. One block is three address or service objects at most and one security rule, all in the configured virtual system:
 
@@ -374,6 +390,8 @@ Facts about the key, VERIFIED on PAN-OS 11.1.15, 2026-10-09:
 - Setting the password hash of an account stops that account's key at once, before any commit.
 - Changing the API key certificate stops every existing key at the commit.
 
+Sessions after a restart, VERIFIED on PAN-OS 11.1.15, 2026-10-11: after a stop and start the configuration is intact, but for about three minutes after the management web server first answers, every keyed XML API request is answered "API Error: API Key Certificate Not Configured", until the boot-time auto-commit has finished (`<show><jobs><all></all></jobs></show>` then lists the job of type `AutoCom` with status `FIN` and result `OK`). From power-on to the first keyed answer took about seven minutes. A caller (the Client's platform, or a test suite) must therefore wait until a keyed operational request answers with status `success` before it makes any call of A.4 after a restart; an answer of that text in that window is not a refused key and must not change the stored credentials. A call of A.4 made inside that window returns the class the table of 1.5 gives for that answer.
+
 Endpoints used:
 
 | Purpose | Method and path |
@@ -389,6 +407,7 @@ Endpoints used:
 | Move a rule | `POST /restapi/<ver>/Policies/SecurityRules:move?location=vsys&vsys=<vsys>&name=<rule>&where=top` (or `where=before&dst=<anchor>`) |
 | Delete a rule | `DELETE /restapi/<ver>/Policies/SecurityRules?location=vsys&vsys=<vsys>&name=<rule>` |
 | Commit own changes | `POST /api/?type=commit&action=partial&cmd=<commit><partial><admin><member>ADMIN</member></admin></partial></commit>` |
+| Commit every administrator's changes (OD-COMMIT-BLOCKED, `full_commit_with_consent` with consent only) | `POST /api/?type=commit&cmd=<commit></commit>` |
 | Commit job status | `POST /api/?type=op&cmd=<show><jobs><id>JOB</id></jobs></show>` |
 | List of jobs (for `activating`) | An operational command, confirmed in the lab (V1.18) |
 | Read one rule from the running configuration | `POST /api/` with `type=op` and `cmd=<show><config><running><xpath>RULES/entry[@name='<rule>']</xpath></running></config></show>` |
@@ -473,8 +492,9 @@ The envelope (`entry`, `@location`, `@vsys`, `@name`), the `fqdn` and `ip-netmas
   > OD-XML, DECIDED by the Client, 2026-10-11: option (a). UTF-8 only: an answer that holds a NUL byte, or that does not begin with `<` after optional white space, is refused as `VENDOR_ERROR` before the check for declarations and before the parser.
 
 - **Concurrency and rate.** PAN-OS documents no request rate limit and recommends at most five concurrent API calls. The module sends one request at a time per firewall. The retry rules of A.7 apply.
-- **Commit scope.** The commit is always the partial commit limited to the module's administrator. The module never sends a full commit and never sends a forced commit. Changes other administrators have in the candidate configuration stay uncommitted.
-- **Locks.** The module sets no config lock and no commit lock and removes none. When a write or the commit is refused because another administrator holds a lock, the result is `LOCKED`, retryable, and the module deletes what it staged in that call.
+- **Commit scope.** The commit is the partial commit limited to the module's administrator. The module never sends a forced commit, and sends a full commit (`<commit></commit>`) only under OD-COMMIT-BLOCKED with `blocked_commit_policy: full_commit_with_consent` and `blocked_commit_consent: true`. Otherwise changes other administrators have in the candidate configuration stay uncommitted.
+- **Commit blocked by another administrator.** VERIFIED on PAN-OS 11.1.15, 2026-10-11: while another administrator has uncommitted changes in the same rulebase, the partial commit limited to the module's administrator is refused with XML API status `error`, code `13`, and the text "This operation is blocked because of following changes by other administrators:", one line per change in the form "<rule> modified by <administrator> in vsys vsys1 rulebase security rules", and "To proceed with the operation, please select all of these administrators." Only a commit that includes those administrators proceeds. The module classifies code 13 with that first line as `BLOCKED_BY_OTHER_ADMIN`, reads each "<rule> modified by <administrator> in <location>" line into `error_detail` (a line it cannot read is kept as it came, and the class still holds), and applies `blocked_commit_policy` (OD-COMMIT-BLOCKED, A.2.7). `apply_block_rule`, `apply_provider_block` and `activate()` read the policy; `activate()` stages nothing itself, so under `undo_and_retry` its batch stays staged and is named (OD-BATCH). The removals restore what they deleted, whatever the policy (OD-REMOVE-UNDO). Code 13 with any other text keeps its row of the table below.
+- **Locks.** The module sets no config lock and no commit lock and removes none. When a write or the commit is refused because another administrator holds a lock, the result is `LOCKED`, retryable, and the module deletes what it staged in that call. A reader of the locks (a test suite, the platform) must name the virtual system: VERIFIED on PAN-OS 11.1.15, 2026-10-11, `<show><config-locks><vsys>vsys1</vsys></config-locks></show>` and `<show><commit-locks><vsys>vsys1</vsys></commit-locks></show>` list the locks, while the same commands without `<vsys>` are answered "Failed to list config locks. vsys not provided".
 
   > OD-REMOVE-UNDO, DECIDED by the Client, 2026-10-11: retry, then restore. When a removal's commit is refused (a lock, a failed commit job), the module repeats the commit with an incremental backoff inside the deadline; the number of attempts, the first delay and the factor are constants the Client sets at integration. A lock held by a person is never taken or broken (A.2.7). When the attempts are used up, the module restores the rule at its former position and the objects it deleted, in the candidate configuration, reading the position and the entries before the delete, and returns `LOCKED` or `ACTIVATION_FAILED` with `retryable: true`. The module does not retry the removal on a later occasion; the Rules Engine does.
 
@@ -492,6 +512,7 @@ Error classification:
 | REST error code 5; module cause 7 or 13, for a configured zone, anchor rule, virtual system or log profile | `NOT_FOUND` |
 | REST error code 6; module cause 8 (object not unique) with different content | `CONFLICT` |
 | A lock held by another administrator; REST error code 10 (aborted, concurrency) | `LOCKED` |
+| XML error code 13 with the text "This operation is blocked because of following changes by other administrators" (VERIFIED 2026-10-11) | `BLOCKED_BY_OTHER_ADMIN` |
 | REST error code 8 (resource exhausted) | `QUOTA_EXCEEDED` |
 | REST error code 4 (gateway timeout); no answer within the budget | `TIMEOUT` |
 | Connection refused, reset, DNS failure | `UNREACHABLE` |
@@ -546,7 +567,7 @@ Verification items (facts the vendor's published examples do not show; the Build
 | V1.18 | The operational command that lists the jobs, and the fields that name a job's type, state and administrator |
 | V1.19 | The form of the answer of the command for the rules in force (1.3): how the order and the index are given, and whether a disabled rule appears; and that the REST list returns the rules in rulebase order |
 | V1.20 | Whether PAN-OS 11.2 and 12.1 offer TLS 1.3 on the management interface, and what a firewall with no SSL/TLS service profile negotiates. On PAN-OS 11.1.15 the profile offers the minimum versions `tls1-0`, `tls1-1`, `tls1-2` (the default) and `tls1-3`; with TLS 1.3 set as minimum and maximum the management interface answered requests that demanded TLS 1.3; before any profile was set it also accepted TLS 1.2 with `ECDHE-RSA-AES256-SHA` (VERIFIED 2026-10-09). |
-| V1.21 | Whether a read tells the module which administrator owns the API key in use, and whether PAN-OS runs a partial commit that names an administrator other than the one signed in |
+| V1.21 | Whether a read tells the module which administrator owns the API key in use, and whether PAN-OS runs a partial commit that names an administrator other than the one signed in. VERIFIED on PAN-OS 11.1.15, 2026-10-11, for the owner of the key: `<show><admins></admins></show>` marks the entry of the requesting session with an empty `self` child, and an API-key session reads `type` "XML API" (1.2). The second question is not part of that record and stays open. |
 
 Acceptance criteria (each is an integration test with a recorded exchange; A.9 applies: a skipped test is a failed test, and a test must fail when the behavior it names is absent):
 
@@ -557,7 +578,7 @@ Acceptance criteria (each is an integration test with a recorded exchange; A.9 a
 - [ ] **P5 Remove.** `remove_block_rule` returns `absent`; the rule and its unshared objects are gone from the running configuration; an object shared with a second managed rule remains; an object that a rule without the managed prefix uses remains; a second removal of the same rule is success. With a `vsys` that does not exist, `remove_block_rule` and `verify_status` do not return `absent`.
 - [ ] **P6 Verify and list.** `verify_status` reports `enforced` for the rule; after an administrator deletes the rule by hand and commits, it reports `absent`; `list_managed_rules` returns every rule with the managed prefix and no other rule.
 - [ ] **P7 Staged batch.** Three rules applied with `activate: false` report `staged`; one `activate` call commits them with one job; all three read back as `enforced` from `verify_status`.
-- [ ] **P8 A person is not disturbed.** While a second administrator has an uncommitted change in the candidate configuration, a block is applied and enforced and the other administrator's change is still uncommitted. While a second administrator holds a config lock, and separately a commit lock, the call returns `LOCKED`, the lock is untouched, and nothing of the call remains staged. "Nothing remains staged" is proved in the candidate configuration: after the call a REST read by name of the rule and of each object of the call finds nothing. A read of the running configuration does not prove it.
+- [ ] **P8 A person is not disturbed.** While a second administrator has an uncommitted change in the same rulebase, `apply_block_rule` with the default policy returns `failed`, `BLOCKED_BY_OTHER_ADMIN`, `retryable: true`, names that administrator and rule in `error_detail`, leaves nothing of the call in the candidate configuration and leaves the other change uncommitted (OD-COMMIT-BLOCKED); with `keep_staged` it returns `staged` and the block is staged and not in force, and once the other administrator has committed the same call with `activate: true` returns `enforced`. While a second administrator holds a config lock, and separately a commit lock, the call returns `LOCKED`, the lock is untouched, and nothing of the call remains staged. "Nothing remains staged" is proved in the candidate configuration: after the call a REST read by name of the rule and of each object of the call finds nothing. A read of the running configuration does not prove it.
 - [ ] **P9 Clean failure.** A failure injected after the objects are created and before the rule is created leaves no object of that call behind. The failure must hold for every attempt the module makes at the rule create, so that a retry cannot remove it. The test fails when the call returns `succeeded: true`. After the call a REST read by name of each object of the call finds nothing, and the recording shows the delete of each object the call created.
 - [ ] **P10 Provider block.** With two exempt sources, both reach the destination and a third source does not, and the test probes the third source before the change of the list as well as after it; removing one exempt source changes the pass rule in place (the recording shows a `PUT` of the pass rule and no delete of the deny rule) and that source is then blocked.
 - [ ] **P11 Authentication.** With `user_password` credentials, an expired or revoked key yields one renewal attempt and then `AUTH_FAILED`: the recording shows exactly one key request after the first refusal. With `api_key` credentials, a refused key yields `AUTH_FAILED` and the recording shows no key request. An account with the role of this document minus one privilege yields `PERMISSION_DENIED`, and the test names the privilege it removed. After `close()`, the next call under `user_password` sends a new key request; this test must fail when `close()` does nothing.

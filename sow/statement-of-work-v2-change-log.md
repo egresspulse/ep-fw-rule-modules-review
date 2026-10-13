@@ -186,3 +186,27 @@ All three parts: the open decisions of Part A apply to them as they stand (deadl
 | 14 | OD-SIZE | A ceiling on answer size and on returned text | (a) fixed ceilings: 4 MiB per answer, 10,000 list entries, 1,024 characters per returned string | A.2.13 |
 | 15 | OD-XML | Which encodings of an XML answer are accepted | (a) UTF-8 only | 1.5 |
 | 16 | OD-LAB | Whose lab run is required for acceptance | (a) both labs, as version 1 says | A.10 |
+| 17 | OD-COMMIT-BLOCKED | What when the device refuses the module's scoped activation because of other administrators' uncommitted changes | `blocked_commit_policy`: `undo_and_retry` (default), `keep_staged`, `full_commit_with_consent` only with `blocked_commit_consent: true`; decided 2026-10-12 | A.2.7, A.7, 1.2, 1.5 |
+
+## Changes of 2026-10-13: the lab facts of 2026-10-11 and OD-COMMIT-BLOCKED
+
+These rows are not counted in the totals above, which cover the sources of version 2 as first drafted. Facts F1 to F5 are the measurements on the PAN-OS 11.1.15 lab firewall of 2026-10-11 (sandbox account), recorded in `sow/vendor-facts-palo-alto-pan-os-v2.md`.
+
+| Change | Source | Where in version 2 |
+|---|---|---|
+| Document status and the list of changes name the lab facts and the 17th decision | This round | Header |
+| OD-COMMIT-BLOCKED added as a DECIDED rule, vendor-neutral: class `BLOCKED_BY_OTHER_ADMIN`, the three policies, consent required for an activation that includes others' changes | Client decision of 2026-10-12; fact F4 | A.2.7 |
+| Result field `committed_for_others` added to the sample and defined | OD-COMMIT-BLOCKED | A.7 |
+| Error class `BLOCKED_BY_OTHER_ADMIN` added to the class table, `retryable: true` | OD-COMMIT-BLOCKED | A.7, error classes |
+| Activation table, PAN-OS row: others' changes only under OD-COMMIT-BLOCKED with consent | OD-COMMIT-BLOCKED | A.4, "Activation step per vendor" |
+| `vendor_options` gains `blocked_commit_policy` and `blocked_commit_consent` | OD-COMMIT-BLOCKED | 1.2 |
+| V1.21 proof: the `self`-marked entry of `show admins`, type "XML API" | Fact F1 | 1.2, OD-COMMIT-ADMIN |
+| The full commit request added to the endpoint table, consent only | OD-COMMIT-BLOCKED | 1.3, endpoints |
+| Wait after a restart: "API Key Certificate Not Configured" until the boot auto-commit finishes; a caller waits for a keyed `success` | Fact F2 | 1.3, "Sessions after a restart" |
+| Commit scope: the full commit allowed only under OD-COMMIT-BLOCKED with consent | OD-COMMIT-BLOCKED | 1.5, "Commit scope" |
+| The code 13 refusal with its device text, its parse and the policy per method | Fact F4 | 1.5, "Commit blocked by another administrator" |
+| Lock listing needs `<vsys>`; the device text without it | Fact F3 | 1.5, "Locks" |
+| Error table row: XML code 13 with the blocked text is `BLOCKED_BY_OTHER_ADMIN` | Fact F4 | 1.5, error classification |
+| V1.21 marked VERIFIED for the owner of the key; the partial commit for another administrator stays open | Fact F1 | 1.6, V1.21 |
+| P8 rewritten: the default policy fails cleanly and names the administrator; `keep_staged` stays staged, then enforced | Fact F4, OD-COMMIT-BLOCKED | 1.6, P8 |
+| Decision table gains row 17, OD-COMMIT-BLOCKED | Client decision of 2026-10-12 | This file, "Decisions on the open questions" |
