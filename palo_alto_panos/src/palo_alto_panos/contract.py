@@ -35,6 +35,10 @@ UNREACHABLE = "UNREACHABLE"
 TLS = "TLS"
 ACTIVATION_FAILED = "ACTIVATION_FAILED"
 ACTIVATION_BLOCKED = "ACTIVATION_BLOCKED"
+# The partial commit of the module's administrator was refused because
+# another administrator has uncommitted changes in the same rulebase
+# (blocked_commit_policy, decided by the Client on 2026-10-12).
+BLOCKED_BY_OTHER_ADMIN = "BLOCKED_BY_OTHER_ADMIN"
 VENDOR_ERROR = "VENDOR_ERROR"
 
 # The `retryable` column of the error class table in A.7. VENDOR_ERROR is
@@ -54,6 +58,7 @@ RETRYABLE_BY_CLASS: Dict[str, bool] = {
     TLS: False,
     ACTIVATION_FAILED: True,
     ACTIVATION_BLOCKED: True,
+    BLOCKED_BY_OTHER_ADMIN: True,
 }
 
 

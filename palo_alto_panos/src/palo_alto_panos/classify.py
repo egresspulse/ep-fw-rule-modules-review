@@ -23,6 +23,13 @@ How the table is read (OD-ERRTABLE, decided by the Client on 2026-10-11):
   expired or revoked key is not yet recorded (V1.12); the module's
   candidate for it is in `assumptions.py`. Any other XML 403 is
   `VENDOR_ERROR`.
+* XML code 13 whose text begins with "This operation is blocked because
+  of following changes by other administrators" is
+  `BLOCKED_BY_OTHER_ADMIN` (VERIFIED on PAN-OS 11.1.15, 2026-10-11): a
+  partial commit refused while another administrator has uncommitted
+  changes in the same rulebase. The lines "<rule> modified by <admin> in
+  <location>" that follow are parsed into `Verdict.blocked`; a line that
+  does not parse is kept raw and the class is still set.
 * An answer without any code falls back to the HTTP status, as
   `assumptions.py` records under V1.7. A bare 404 is `VENDOR_ERROR`, never
   `NOT_FOUND`: a wrong path must not look like an absent rule.
@@ -31,13 +38,14 @@ How the table is read (OD-ERRTABLE, decided by the Client on 2026-10-11):
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, List, Optional, Tuple
 
 from . import assumptions
 from .contract import (
     ACTIVATION_FAILED,
     AUTH_FAILED,
+    BLOCKED_BY_OTHER_ADMIN,
     CONFLICT,
     LOCKED,
     NOT_FOUND,
@@ -118,6 +126,104 @@ JOB_FAILED = "failed"
 JOB_UNKNOWN = "unknown"
 
 
+# XML code and text of a partial commit blocked by the uncommitted changes of
+# other administrators. VERIFIED on PAN-OS 11.1.15, 2026-10-11:
+#   This operation is blocked because of following changes by other
+#   administrators:
+#   <rule name> modified by <administrator> in vsys vsys1 rulebase security rules
+#   To proceed with the operation, please select all of these administrators.
+BLOCKED_CODE = 13
+BLOCKED_PREFIX = (
+    "This operation is blocked because of following changes by other administrators"
+)
+_BLOCKED_ADVICE = "to proceed with the operation"
+_BLOCKED_LINE = re.compile(
+    r"^(?P<rule>.+?) modified by (?P<admin>[^ ]+) in (?P<location>.+)$"
+)
+# The parser joins the `msg` and `line` elements with "; "; the device may
+# also put the lines into one element, separated by line breaks.
+_BLOCKED_SPLIT = re.compile(r"; |\r?\n")
+
+
+@dataclass(frozen=True)
+class BlockingChange:
+    """One "<rule> modified by <admin> in <location>" line of a blocked commit.
+
+    `rule`, `admin` and `location` are None when the line did not parse;
+    `raw` always holds the line as the device sent it.
+    """
+
+    raw: str
+    rule: Optional[str] = None
+    admin: Optional[str] = None
+    location: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class BlockedCommit:
+    """What the device listed when it refused a partial commit (code 13)."""
+
+    changes: Tuple[BlockingChange, ...] = ()
+
+    @property
+    def administrators(self) -> Tuple[str, ...]:
+        """Return the administrators named, each once, in the device's order."""
+        named = [change.admin for change in self.changes if change.admin]
+        return tuple(dict.fromkeys(named))
+
+    def describe(self) -> str:
+        """Return the detail text: the administrators and the rule names."""
+        parts: List[str] = []
+        for change in self.changes:
+            if change.admin is None:
+                parts.append(f"unparsed line: {change.raw}")
+            else:
+                parts.append(
+                    f"rule {change.rule!r} modified by {change.admin}"
+                    f" in {change.location}"
+                )
+        admins = ", ".join(self.administrators) or "not named"
+        listed = "; ".join(parts) or "no change listed"
+        return (
+            "the partial commit is blocked by uncommitted changes of other "
+            f"administrators ({admins}): {listed}"
+        )
+
+
+def parse_blocked_commit(code: Optional[str], text: str) -> Optional[BlockedCommit]:
+    """Parse a partial commit refused for other administrators' changes.
+
+    Returns None unless the XML code is 13 and the text begins with
+    `BLOCKED_PREFIX`. Every line after the prefix other than the device's
+    advice ("To proceed with the operation ...") becomes one
+    `BlockingChange`; a line that does not parse keeps only its raw text.
+    """
+    if _as_int(code) != BLOCKED_CODE:
+        return None
+    stripped = text.strip()
+    if not stripped.lower().startswith(BLOCKED_PREFIX.lower()):
+        return None
+    tail = stripped[len(BLOCKED_PREFIX) :].lstrip(" :")
+    changes: List[BlockingChange] = []
+    for piece in _BLOCKED_SPLIT.split(tail):
+        line = piece.strip()
+        if not line or line.lower().startswith(_BLOCKED_ADVICE):
+            continue
+        found = _BLOCKED_LINE.match(line)
+        if found is None:
+            changes.append(BlockingChange(raw=line))
+            continue
+        changes.append(
+            BlockingChange(
+                raw=line,
+                rule=found.group("rule").strip(),
+                admin=found.group("admin"),
+                location=found.group("location").strip(),
+            )
+        )
+    return BlockedCommit(changes=tuple(changes))
+
+
 @dataclass(frozen=True)
 class Verdict:
     """What one vendor answer means.
@@ -126,7 +232,8 @@ class Verdict:
     adapter renews once and repeats the request once (A.4.2). `cause_codes`
     are the `panui_mgmt` cause codes of a REST error, kept for the two
     callers that need one of them (a move that changes nothing, a delete of
-    an object still in use).
+    an object still in use). `blocked` is set for `BLOCKED_BY_OTHER_ADMIN`
+    and holds what the device listed.
     """
 
     ok: bool
@@ -136,6 +243,7 @@ class Verdict:
     detail: str = ""
     stale_key: bool = False
     cause_codes: Tuple[int, ...] = ()
+    blocked: Optional[BlockedCommit] = None
 
 
 def _failed(
@@ -316,6 +424,10 @@ def classify_xml(
         return _failed(AUTH_FAILED, http_status, xml_code, detail, stale_key=True)
     if is_lock_text(text):
         return _failed(LOCKED, http_status, xml_code, detail)
+    blocked = parse_blocked_commit(xml_code, text)
+    if blocked is not None:
+        failed = _failed(BLOCKED_BY_OTHER_ADMIN, http_status, xml_code, detail)
+        return replace(failed, blocked=blocked)
     if code == 403 or http_status == 403:
         lowered = text.lower()
         if ROLE_REFUSAL_MARKER in lowered:
