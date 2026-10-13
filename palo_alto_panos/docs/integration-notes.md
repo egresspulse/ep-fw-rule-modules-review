@@ -62,7 +62,7 @@ record = result.to_dict()                        # A.7, JSON-ready
 
 Context keys (A.5): `vendor` (`palo_alto_panos`), `mgmt_url` (`https://host[:port]` only), `credentials` (`{"kind": "api_key", "api_key": ...}` or `{"kind": "user_password", "username": ..., "password": ...}`; `token` is `VALIDATION`), `ca_pem`, `managed_prefix` (default `EP-`, at most 32 characters), `placement` (`{"mode": "top"}` or `{"mode": "before", "anchor": "<rule>"}`), `vendor_options`, `request_id` (optional; the methods without a payload use it as their request id). Any other key is `VALIDATION`.
 
-`vendor_options`: `rest_version` (required, for example `v11.1`), `vsys` (default `vsys1`), `from_zones` and `to_zones` (default `["any"]`), `log_setting` (optional), `commit_admin` (required with `api_key`; with `user_password` it may be left out and, if given, must equal `username`). Any other key is `VALIDATION`, `tls_min_version` included (OD-TLS: TLS 1.3 only).
+`vendor_options`: `rest_version` (required, for example `v11.1`), `vsys` (default `vsys1`), `from_zones` and `to_zones` (default `["any"]`), `log_setting` (optional), `commit_admin` (required with `api_key`; with `user_password` it may be left out and, if given, must equal `username`), `blocked_commit_policy` (`undo_and_retry`, the default; `keep_staged`; `full_commit_with_consent`) and `blocked_commit_consent` (a bool, default false), see section 9. Any other key is `VALIDATION`, `tls_min_version` included (OD-TLS: TLS 1.3 only).
 
 Methods (A.4): `capabilities()`, `authenticate(ctx)`, `refresh_session(ctx)`, `health_check(ctx)`, `apply_block_rule(ctx, payload)`, `remove_block_rule(ctx, rule_id)`, `verify_status(ctx, payload)`, `list_managed_rules(ctx)`, `apply_provider_block(ctx, payload)`, `remove_provider_block(ctx, rule_name, pass_rule_name)`, `activate(ctx)`, `close(ctx)`.
 
@@ -79,13 +79,14 @@ Methods (A.4): `capabilities()`, `authenticate(ctx)`, `refresh_session(ctx)`, `h
 | `rule_name` | The rule name the call was about | Display. |
 | `already_present` | The rule was found as asked; nothing was written (a commit may still have run, decision D4) | Informational. |
 | `retryable` | The same call may be repeated later | See the class table; for `in_force_unproven` it means "call `verify_status` again", not "repeat the write". |
-| `error_class` | One of the 13 classes of A.7, or null | See the class table. |
+| `error_class` | One of the 13 classes of A.7 or `BLOCKED_BY_OTHER_ADMIN` (section 9), or null | See the class table. |
 | `error_detail` | One line for a person: the failed step, the vendor's text (redacted, at most 1,024 characters), what was undone and what was not | Log and show it; never parse it. |
 | `activation_id` | The commit job id when a commit was started | Store it with the record; show it to a person who looks at the firewall's job list. |
 | `created_objects` | On success: the objects this call created. On failure: what the call could not undo, or what stays staged (OD-UNDO-BUDGET, OD-COMMIT-UNKNOWN, OD-BATCH) | On a failure a non-empty list means "names of ours are staged on the firewall": keep them in the record. |
 | `observed` | The rule as read from the firewall (`source`, `destination`, `service` as object names, `action`, `enabled`), or null. `verify_status` fills it whenever it found the rule; every `CONFLICT` under A.2.14 fills it | Show it to the person resolving a conflict. |
 | `retry_after_seconds` | Set only when the fate of a commit is unknown (OD-COMMIT-UNKNOWN): the adapter's `retry_after_seconds` | Create a retry record (section 5). |
 | `vendor_response` | `http_status`, `vendor_code`, `excerpt` (redacted, cut to 1,024 characters after redaction) of the last answer | Diagnostics only. |
+| `committed_for_others` | Null, except after a full commit sent under `blocked_commit_policy: full_commit_with_consent` with the consent field (section 9): the administrators whose changes that commit took along | Record it and notify the owner of the firewall (section 9). |
 
 `AuthResult` holds `request_id`, `succeeded`, `retryable`, `error_class`, `error_detail` and `verified` (true only when the call proved the credentials: a key request that succeeded; an API key is accepted without a request and gives `verified: false`). `HealthResult` holds the same common fields and `model`, `serial`, `software_version`. `ListResult` holds the common fields, `vendor_response` and `rules` (a list of `ManagedRule`: `rule_id`, `name`, `source`, `destination`, `action`, `enabled`); on a fault `rules` is empty and `succeeded` is false (OD-LIST-FAULT). `Capabilities` holds the fields of A.4.11 and `fqdn_max_resolved_addresses`.
 
@@ -95,6 +96,7 @@ Methods (A.4): `capabilities()`, `authenticate(ctx)`, `refresh_session(ctx)`, `h
 |---|---|---|---|
 | `enforced` | true | The rule (or the set of rules, for `activate`) was read back from the running configuration, with the content and the position asked for. | Mark the block in force. |
 | `staged` | true | The rule is in the candidate configuration as asked and not in force (`activate: false`, or `verify_status` of a staged rule). | Call `activate(ctx)`, or repeat the apply with `activate: true` (decision D4 commits it in that call). |
+| `staged` | false | Only with `BLOCKED_BY_OTHER_ADMIN` under `blocked_commit_policy: keep_staged` (section 9): the commit was refused and the change stays in the candidate. | Section 9. |
 | `activating` | false | A commit job of the module's administrator was still running when the deadline ran out, or the job could not be read. `error_class` is `TIMEOUT` (or the class of the failed job read), `retryable: true`, `activation_id` set. | Create a retry record with a short interval (60 seconds is reasonable) and settle with `verify_status` (section 5). Do not repeat the write. |
 | `absent` | true | `verify_status`: the rule is proved absent (section 1.3: the read of the rulebase node succeeded and does not list it). A removal: the rule is gone and the proof of absence holds. | Mark the block removed. |
 | `in_force_unproven` | false | The commit finished successfully and the read that proves the result did not complete (D2). `retryable: true`, `error_class` is the class of the failed read, `activation_id` names the job. Nothing was undone. After a removal it means the removal was activated and the proof of absence is missing. | Treat the block as possibly in force (for a removal: possibly still in force). Create a retry record with a short interval and settle with `verify_status`. Never repeat the write because of this state. |
@@ -116,6 +118,7 @@ Methods (A.4): `capabilities()`, `authenticate(ctx)`, `refresh_session(ctx)`, `h
 | `UNREACHABLE` | true | No connection, DNS failure, connection refused. Same rule as `TIMEOUT`. |
 | `TLS` | false | The certificate did not verify against `ca_pem`, or the firewall does not speak TLS 1.3. Fix the CA bundle or the firewall's SSL/TLS service profile. |
 | `ACTIVATION_FAILED` | true | The commit job reported failure. The module undid what the call staged (a removal: restored). For `activate()` the batch stays staged and `created_objects` names it (OD-BATCH). Retry later; if it repeats, a person looks at the job in the firewall. |
+| `BLOCKED_BY_OTHER_ADMIN` | true | The partial commit was refused (XML code 13) because other administrators have uncommitted changes in the same rulebase. `error_detail` names them and their rules. What stays staged depends on `blocked_commit_policy`. | Section 9. |
 | `VENDOR_ERROR` | false | An answer the module could not read, or a vendor fault no other class fits (also: an answer over 4 MiB, a list over 10,000 entries). Alert. |
 
 ## 5. The retry record (OD-COMMIT-UNKNOWN, `activating`, `in_force_unproven`)
@@ -276,3 +279,36 @@ PANOS_LAB_URL=https://<address> PANOS_LAB_CA_FILE=<lab CA PEM> PANOS_LAB_KEY_FIL
 ```
 
 Until it has run and passed, these stay unproven on a device: every item of `assumptions.py` marked NOT VERIFIED (V1.2, V1.3, V1.5, V1.6, V1.7 in part, V1.9, V1.10, V1.11 field names, V1.12 to V1.19 in part, V1.20 for 11.2 and 12.1, V1.21, and the UNNUMBERED items); in particular the V1.21 proof of the key's owner, the lock answers that make `LOCKED`, the job fields, the REST bodies of a drop rule and a service object, and the class a missing zone produces. The suite writes what the device answered to `tests/recordings/lab/<run id>/`, `notes.json` included (V1.13, V1.21, P13).
+
+## 9. Blocked by another administrator
+
+**The measured fact** (PAN-OS 11.1.15, lab firewall, 2026-10-11). The module commits with a partial commit scoped to its own administrator (`<commit><partial><admin><member>ep-firewall-svc</member></admin></partial></commit>`). While another administrator has uncommitted changes in the same rulebase, the firewall refuses it: XML API status `error`, code `13`, and the text
+
+```
+This operation is blocked because of following changes by other administrators:
+<rule name> modified by <administrator> in vsys vsys1 rulebase security rules
+To proceed with the operation, please select all of these administrators.
+```
+
+Only a commit that includes those administrators proceeds. The module classifies code 13 with that first line as `BLOCKED_BY_OTHER_ADMIN` (`retryable: true`) and reads each "`<rule>` modified by `<administrator>` in `<location>`" line; a line it cannot read is kept as it came and the class is still set.
+
+**The policy** (decided by the Client on 2026-10-12): `vendor_options.blocked_commit_policy`. Any other value, and a `blocked_commit_consent` that is not a bool, is `VALIDATION` before any request.
+
+| `blocked_commit_policy` | What the module does | Result |
+|---|---|---|
+| `undo_and_retry` (default, also when absent) | Takes its own staged change of this call back through the clean-failure path (A.2.8); sends no further commit. | `succeeded: false`, `state: failed`, `BLOCKED_BY_OTHER_ADMIN`, `retryable: true`. Nothing of the call is left in the candidate unless `created_objects` names it (OD-UNDO-BUDGET). |
+| `keep_staged` | Leaves the change in the candidate; sends no further commit. | `succeeded: false`, `state: staged`, `BLOCKED_BY_OTHER_ADMIN`, `retryable: true`; `created_objects` names what stays staged. The next call with `activate: true` (the same apply, or `activate(ctx)`) retries the commit. |
+| `full_commit_with_consent` with `vendor_options.blocked_commit_consent: true` | Sends one full commit (`<commit></commit>`), waits for its job and reads the rule back, as after a partial commit. | As for any activation (`enforced`, `in_force_unproven`, a failure), plus `committed_for_others`: the administrators whose changes the full commit took along. A failed job leaves it null. |
+| `full_commit_with_consent` without the consent field (or with it false) | Behaves as `undo_and_retry`. | As `undo_and_retry`; `error_detail` says that the consent field was missing. |
+
+The module never sends a full commit under `undo_and_retry` or `keep_staged`, and never without the consent field.
+
+Where it applies: `apply_block_rule`, `apply_provider_block` and `activate()` read the policy. `activate()` stages nothing itself, so under `undo_and_retry` there is nothing of that call to take back: the batch stays staged, `state: failed`, and `created_objects` names it (OD-BATCH); under `keep_staged` the same with `state: staged`. `verify_status()` sends no commit; if any answer it reads is the code 13 refusal, it returns the same class and detail. The removals (`remove_block_rule`, `remove_provider_block`) always behave as `undo_and_retry`: they restore the rules and objects they deleted.
+
+`error_detail` names the administrators and the rule names the device listed, for example `commit: the partial commit is blocked by uncommitted changes of other administrators (admin2): rule 'change-of-admin2' modified by admin2 in vsys vsys1 rulebase security rules; blocked_commit_policy undo_and_retry: ...`. It is redacted like every detail (A.8) and cut to 1,024 characters. Do not parse it; the class is the signal.
+
+**What the platform must do**
+
+- `undo_and_retry` (`state: failed`): create a retry record (section 5) with intent `present`, keyed as usual, and repeat the same call later with backoff (`settle_after` = now + min(60 seconds x 2^attempts, 1 hour)). Nothing is staged, so the repeat is a fresh apply. Notify `needs_attention` with reason `blocked_by_other_admin` and the detail on the first occurrence, so that the owner of the firewall asks the named administrators to commit or revert; escalate under the rules of section 5 ("When to give up").
+- `keep_staged` (`state: staged`, `succeeded: false`): create a retry record with intent `present`; at `settle_after` repeat the apply with `activate: true` (or call `activate(ctx)`) and settle by that result. While the record is open the change sits in the candidate under the module's administrator; any partial commit of the named administrators does not take it along. Notify `needs_attention` as above.
+- `full_commit_with_consent`: set `blocked_commit_consent: true` only after the owner of the firewall agreed that the module may commit other administrators' pending work. When a result carries `committed_for_others`, record it with the request and notify the owner of the firewall (`needs_attention`, reason `committed_for_others`) naming those administrators and `activation_id`: their changes are now in force.
