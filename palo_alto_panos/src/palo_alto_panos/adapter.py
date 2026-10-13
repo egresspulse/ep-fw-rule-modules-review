@@ -1707,7 +1707,8 @@ class PaloAltoPanosAdapter:
         what they deleted.
         """
         blocked = verdict.blocked
-        assert blocked is not None
+        if blocked is None:
+            return self._stop(verdict, step)
         head = f"{step}: {blocked.summary()}"
         listed = f"listed: {blocked.listing()}"
         policy = call.settings.blocked_commit_policy
