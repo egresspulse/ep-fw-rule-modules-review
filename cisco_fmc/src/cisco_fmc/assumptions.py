@@ -225,6 +225,18 @@ DEVICE_SERIAL_KEY = "deviceSerialNumber"
 DEVICE_VERSION_KEY = "sw_version"
 
 # ---------------------------------------------------------------------------
+# UNNUMBERED  The reads of zones and categories.
+# ---------------------------------------------------------------------------
+# NOT VERIFIED (assumed; no endpoint in the fact sheet): security zones are
+# listed at object/securityzones and referenced in a rule as {"id", "name",
+# "type": "SecurityZone"}; the categories of a policy are listed under the
+# policy at "categories". A zone or category the complete list does not hold
+# is NOT_FOUND (Part 2, 2.5), never sent to be refused.
+ZONES_PATH = "object/securityzones"
+ZONE_TYPE = "SecurityZone"
+CATEGORIES_RESOURCE = "categories"
+
+# ---------------------------------------------------------------------------
 # UNNUMBERED  Supported releases.
 # ---------------------------------------------------------------------------
 # NOT VERIFIED from Cisco: the support status of each release (fact sheet
