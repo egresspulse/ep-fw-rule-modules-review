@@ -1,0 +1,30 @@
+# Tool configuration only. The module has no runtime dependency beyond the
+# Python standard library; its test and lint tools are pinned in
+# requirements-dev.txt next to this file (A.3).
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "tests", "tests/acceptance"]
+testpaths = ["tests"]
+addopts = "--strict-markers -m 'not lab'"
+markers = [
+    "lab: drives a real Management Center (tests/acceptance); deselected by default, never skipped",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["src/cisco_fmc"]
+
+[tool.coverage.report]
+show_missing = true
+
+[tool.mypy]
+strict = true
+python_version = "3.14"
+
+[tool.ruff]
+line-length = 88
+target-version = "py314"
+
+[tool.black]
+line-length = 88
+target-version = ["py314"]
