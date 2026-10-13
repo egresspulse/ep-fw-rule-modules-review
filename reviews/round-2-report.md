@@ -366,3 +366,31 @@ failure, never touches another object, and fails (never skips) when a variable
 is missing. Nobody may use the wide account during a run. Recordings, the
 sanitized before-and-after exports and the comparison are written to
 `palo_alto_panos/tests/recordings/lab/<run id>/`, which git ignores.
+
+## 9. Round-1 conformance findings 11 to 21
+
+Added 2026-10-13. Section 4 maps conformance findings 1 to 10 of
+`reviews/conformance-palo-alto.md` (round 1, review of 3e1c6b0); this table
+maps the other eleven. Every commit named here was checked with
+`git log -1 <commit>`. They are commits of the round-2 branch (the head of
+pull request 4); `main` carries them squashed in 439b86b, so they are not
+ancestors of `main` and are reached through `refs/pull/4/head`.
+
+"On the device" refers to the acceptance runs 3 and 5 of 2026-10-11 on
+PAN-OS 11.1.15: 29 of the 33 lab tests passed; the four others were the lock
+scenario in its two cases, P8 and the p12 closed-port leg
+(`sow/vendor-facts-palo-alto-pan-os-v2.md`, item 12 (e)).
+
+| Finding | Subject | Resolved by | Commit | State |
+|---|---|---|---|---|
+| 11 | A revoked key answered with REST code 7 becomes `PERMISSION_DENIED` with no renewal | The error table follows OD-ERRTABLE; the answer to a dead key is verification item V1.12, kept as an isolated assumption; P11 counts the key requests | 4bcf7ba, 2938e66 | Partly proven: P11 (authentication) passes on the device; the renewal leg needs a user and password and an expired key, and is not yet lab-proven |
+| 12 | With an API key the commit administrator is required and never checked | OD-COMMIT-ADMIN: `commit_admin` required with `api_key`, equal to `username` otherwise, and proved by a read before the first commit (V1.21); the proof reads the `self`-marked entry the lab firewall answers | bbaddfa, e19d8ee | Resolved; V1.21 VERIFIED for the owner of the key on 2026-10-11 |
+| 13 | `activate()` reports `enforced` without reading anything back | OD-ACTIVATE: `activate()` lists the managed rules and proves every one; a failed batch is named (OD-BATCH) | e26f83d | Resolved |
+| 14 | `list_managed_rules` raises for transient faults | OD-LIST-FAULT: `ListResult`, a fault is `succeeded: false` with no rules | 300099c | Resolved |
+| 15 | `verify_status` returns a failed `CONFLICT` for a disabled rule | OD-VERIFY-INPUT: `verify_status` takes the payload and compares every field; a disabled copy is `CONFLICT` with `observed` filled, as A.2.14 now states; the lab suite covers the disabled copy | 0082ac5, 24fd1c4 | Resolved; the edited copy "disabled" passes on the device |
+| 16 | A missing zone or log profile will most likely be `VALIDATION`, not `NOT_FOUND` | The error table of OD-ERRTABLE; scenario 9 records what the device answers (V1.13) with a zone name PAN-OS could hold | 4bcf7ba, cca1f82 | Resolved; scenario 9 (missing zone) passes on the device |
+| 17 | Two unverified HTTP status mappings live outside `assumptions.py` | The status fallbacks moved to `assumptions.py` under V1.7; every assumption sits in its V1.x block marked VERIFIED, CONTRADICTED or NOT VERIFIED, as the lab confirmed | 4bcf7ba, 887e277 | Resolved |
+| 18 | The close test passes when `close()` does nothing | After `close` the adapter must begin its next call with a key request | adca814 | Resolved |
+| 19 | An existing pass rule's position is never checked | The position is checked wherever the content is (A.2.14, D3) | 43ed8e1 | Resolved |
+| 20 | The integration teardown removes every managed rule on the lab firewall | The clean-up of the lab suite touches only names with the run's own prefix, in the candidate and the running configuration | 2938e66 | Resolved |
+| 21 | Small deviations from the PYTHON.md forms and the SOW tables | Every function has a docstring; annotations use the `typing` forms; a style test keeps both | 1ccf8d4 | Resolved |
