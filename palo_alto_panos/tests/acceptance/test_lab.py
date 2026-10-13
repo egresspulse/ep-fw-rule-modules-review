@@ -179,6 +179,11 @@ def test_p8_blocked_by_another_administrator(bench: Bench) -> None:
     scenarios.p8_blocked_by_another_administrator(bench)
 
 
+def test_p8_blocked_keep_staged(bench: Bench) -> None:
+    """P8: blocked by the second administrator; keep_staged, then enforced."""
+    scenarios.p8_blocked_keep_staged(bench)
+
+
 def test_p6_deleted_by_hand(bench: Bench) -> None:
     """P6: deleted by another administrator, then absent."""
     scenarios.p6_deleted_by_hand(bench)

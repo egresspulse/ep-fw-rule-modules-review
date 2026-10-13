@@ -592,6 +592,48 @@ def p8_blocked_by_another_administrator(bench: Bench) -> None:
         remove_quietly(bench, payload["rule_name"])
 
 
+def p8_blocked_keep_staged(bench: Bench) -> None:
+    """P8 (blocked_commit_policy keep_staged).
+
+    The same block as P8 with keep_staged: no commit beyond the refused
+    partial one, state staged, BLOCKED_BY_OTHER_ADMIN, retryable, the
+    administrator and the rule named, and the run's rule staged and not in
+    force. Once the second administrator has taken the change back and
+    committed, the same payload with activate true is enforced.
+    """
+    other = bench.name("p8k", "other")
+    payload = bench.block("p8k")
+    ctx = bench.context(options={"blocked_commit_policy": "keep_staged"})
+    _stage_other_rule(bench, other)
+    try:
+        result = bench.adapter.apply_block_rule(ctx, payload)
+        expect(
+            result,
+            succeeded=False,
+            state="staged",
+            error_class="BLOCKED_BY_OTHER_ADMIN",
+            retryable=True,
+            activation_id=None,
+            committed_for_others=None,
+        )
+        detail = result.error_detail or ""
+        assert bench.settings.wide_admin in detail, detail
+        assert other in detail, detail
+        assert bench.own.candidate("rule", payload["rule_name"]) is not None
+        assert payload["rule_name"] not in running_order(bench)
+        assert other not in running_order(bench)
+        bench.second.delete("rule", other)
+        bench.second_commit()
+        again = bench.adapter.apply_block_rule(ctx, payload)
+        expect(again, succeeded=True, state="enforced", already_present=True)
+        assert payload["rule_name"] in running_order(bench)
+    finally:
+        if bench.second.candidate("rule", other) is not None:
+            bench.second.delete("rule", other)
+            bench.second_commit()
+        remove_quietly(bench, payload["rule_name"])
+
+
 def p6_deleted_by_hand(bench: Bench) -> None:
     """P6: a rule another administrator deleted and committed is absent."""
     payload, ctx = bench.block("p6"), bench.context()
