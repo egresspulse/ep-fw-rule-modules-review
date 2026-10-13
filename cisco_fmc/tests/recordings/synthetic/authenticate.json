@@ -1,0 +1,34 @@
+{
+ "exchanges": [
+  {
+   "request": {
+    "headers": {
+     "Authorization": "***REDACTED***"
+    },
+    "method": "POST",
+    "path": "/api/fmc_platform/v1/auth/generatetoken"
+   },
+   "response": {
+    "headers": {
+     "domain_uuid": "e276abec-e0f2-11e3-8169-6d9ed49b625f",
+     "x-auth-access-token": "***REDACTED***",
+     "x-auth-refresh-token": "***REDACTED***"
+    },
+    "status": 204
+   }
+  }
+ ],
+ "header": {
+  "describes": "authenticate: one token request with Basic authentication",
+  "origin": "SYNTHETIC. Recorded from tests/fakefmc.py, a model of a Management Center built from the vendor fact sheet and the assumptions of the module. No Management Center sent or received any part of this file; it is not evidence for an acceptance criterion (A.9.3). Secrets are replaced by the fixed marker. Written by tests/synthetic.py; do not edit by hand.",
+  "result": {
+   "error_class": null,
+   "state": null,
+   "succeeded": true
+  },
+  "scenario": "authenticate",
+  "verification_items": [
+   "V2.10"
+  ]
+ }
+}

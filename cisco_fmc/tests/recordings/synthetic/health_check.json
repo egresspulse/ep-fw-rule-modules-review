@@ -1,0 +1,206 @@
+{
+ "exchanges": [
+  {
+   "request": {
+    "headers": {
+     "Authorization": "***REDACTED***"
+    },
+    "method": "POST",
+    "path": "/api/fmc_platform/v1/auth/generatetoken"
+   },
+   "response": {
+    "headers": {
+     "domain_uuid": "e276abec-e0f2-11e3-8169-6d9ed49b625f",
+     "x-auth-access-token": "***REDACTED***",
+     "x-auth-refresh-token": "***REDACTED***"
+    },
+    "status": 204
+   }
+  },
+  {
+   "request": {
+    "headers": {
+     "X-auth-access-token": "***REDACTED***"
+    },
+    "method": "GET",
+    "path": "/api/fmc_platform/v1/info/serverversion"
+   },
+   "response": {
+    "json": {
+     "items": [
+      {
+       "serverVersion": "7.4.2 (build 172)"
+      }
+     ]
+    },
+    "status": 200
+   }
+  },
+  {
+   "request": {
+    "headers": {
+     "X-auth-access-token": "***REDACTED***"
+    },
+    "method": "GET",
+    "path": "/api/fmc_config/v1/domain/e276abec-e0f2-11e3-8169-6d9ed49b625f/policy/accesspolicies",
+    "query": [
+     [
+      "offset",
+      "0"
+     ],
+     [
+      "limit",
+      "1000"
+     ],
+     [
+      "expanded",
+      "true"
+     ]
+    ]
+   },
+   "response": {
+    "json": {
+     "items": [
+      {
+       "id": "00505691-0000-0000-0000-000000000001",
+       "name": "EP-Policy",
+       "type": "AccessPolicy"
+      }
+     ],
+     "paging": {
+      "count": 1,
+      "limit": 1000,
+      "offset": 0,
+      "pages": 1
+     }
+    },
+    "status": 200
+   }
+  },
+  {
+   "request": {
+    "headers": {
+     "X-auth-access-token": "***REDACTED***"
+    },
+    "method": "GET",
+    "path": "/api/fmc_config/v1/domain/e276abec-e0f2-11e3-8169-6d9ed49b625f/devices/devicerecords",
+    "query": [
+     [
+      "offset",
+      "0"
+     ],
+     [
+      "limit",
+      "1000"
+     ],
+     [
+      "expanded",
+      "true"
+     ]
+    ]
+   },
+   "response": {
+    "json": {
+     "items": [
+      {
+       "deviceSerialNumber": "9A1B2C3D4E5",
+       "id": "00505691-0000-0000-0000-000000000004",
+       "model": "Threat Defense for VMware",
+       "name": "ftd-1",
+       "sw_version": "7.4.2",
+       "type": "Device"
+      }
+     ],
+     "paging": {
+      "count": 1,
+      "limit": 1000,
+      "offset": 0,
+      "pages": 1
+     }
+    },
+    "status": 200
+   }
+  },
+  {
+   "request": {
+    "headers": {
+     "X-auth-access-token": "***REDACTED***"
+    },
+    "method": "GET",
+    "path": "/api/fmc_config/v1/domain/e276abec-e0f2-11e3-8169-6d9ed49b625f/policy/accesspolicies/00505691-0000-0000-0000-000000000001/accessrules",
+    "query": [
+     [
+      "offset",
+      "0"
+     ],
+     [
+      "limit",
+      "1000"
+     ],
+     [
+      "expanded",
+      "true"
+     ]
+    ]
+   },
+   "response": {
+    "json": {
+     "paging": {
+      "count": 0,
+      "limit": 1000,
+      "offset": 0,
+      "pages": 0
+     }
+    },
+    "status": 200
+   }
+  },
+  {
+   "request": {
+    "headers": {
+     "X-auth-access-token": "***REDACTED***"
+    },
+    "method": "GET",
+    "path": "/api/fmc_config/v1/domain/e276abec-e0f2-11e3-8169-6d9ed49b625f/deployment/deployabledevices",
+    "query": [
+     [
+      "offset",
+      "0"
+     ],
+     [
+      "limit",
+      "1000"
+     ],
+     [
+      "expanded",
+      "true"
+     ]
+    ]
+   },
+   "response": {
+    "json": {
+     "paging": {
+      "count": 0,
+      "limit": 1000,
+      "offset": 0,
+      "pages": 0
+     }
+    },
+    "status": 200
+   }
+  }
+ ],
+ "header": {
+  "describes": "health_check: token, server version, policy, device records, and the two reads the read-back uses",
+  "origin": "SYNTHETIC. Recorded from tests/fakefmc.py, a model of a Management Center built from the vendor fact sheet and the assumptions of the module. No Management Center sent or received any part of this file; it is not evidence for an acceptance criterion (A.9.3). Secrets are replaced by the fixed marker. Written by tests/synthetic.py; do not edit by hand.",
+  "result": {
+   "error_class": null,
+   "state": null,
+   "succeeded": true
+  },
+  "scenario": "health_check",
+  "verification_items": [
+   "V2.10"
+  ]
+ }
+}

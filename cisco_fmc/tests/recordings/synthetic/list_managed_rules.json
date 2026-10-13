@@ -1,0 +1,155 @@
+{
+ "exchanges": [
+  {
+   "request": {
+    "headers": {
+     "Authorization": "***REDACTED***"
+    },
+    "method": "POST",
+    "path": "/api/fmc_platform/v1/auth/generatetoken"
+   },
+   "response": {
+    "headers": {
+     "domain_uuid": "e276abec-e0f2-11e3-8169-6d9ed49b625f",
+     "x-auth-access-token": "***REDACTED***",
+     "x-auth-refresh-token": "***REDACTED***"
+    },
+    "status": 204
+   }
+  },
+  {
+   "request": {
+    "headers": {
+     "X-auth-access-token": "***REDACTED***"
+    },
+    "method": "GET",
+    "path": "/api/fmc_config/v1/domain/e276abec-e0f2-11e3-8169-6d9ed49b625f/policy/accesspolicies",
+    "query": [
+     [
+      "offset",
+      "0"
+     ],
+     [
+      "limit",
+      "1000"
+     ],
+     [
+      "expanded",
+      "true"
+     ]
+    ]
+   },
+   "response": {
+    "json": {
+     "items": [
+      {
+       "id": "00505691-0000-0000-0000-000000000001",
+       "name": "EP-Policy",
+       "type": "AccessPolicy"
+      }
+     ],
+     "paging": {
+      "count": 1,
+      "limit": 1000,
+      "offset": 0,
+      "pages": 1
+     }
+    },
+    "status": 200
+   }
+  },
+  {
+   "request": {
+    "headers": {
+     "X-auth-access-token": "***REDACTED***"
+    },
+    "method": "GET",
+    "path": "/api/fmc_config/v1/domain/e276abec-e0f2-11e3-8169-6d9ed49b625f/policy/accesspolicies/00505691-0000-0000-0000-000000000001/accessrules",
+    "query": [
+     [
+      "offset",
+      "0"
+     ],
+     [
+      "limit",
+      "1000"
+     ],
+     [
+      "expanded",
+      "true"
+     ]
+    ]
+   },
+   "response": {
+    "json": {
+     "items": [
+      {
+       "action": "BLOCK",
+       "commentHistoryList": [
+        {
+         "comment": "ticket=1234"
+        }
+       ],
+       "destinationNetworks": {
+        "objects": [
+         {
+          "id": "00505691-0000-0000-0000-000000000006",
+          "name": "EP-dst-blocked-a.lab.example",
+          "type": "FQDN"
+         }
+        ]
+       },
+       "destinationPorts": {
+        "objects": [
+         {
+          "id": "00505691-0000-0000-0000-000000000007",
+          "name": "EP-svc-tcp-443",
+          "type": "ProtocolPortObject"
+         }
+        ]
+       },
+       "enabled": true,
+       "id": "00505691-0000-0000-0000-000000000008",
+       "logBegin": true,
+       "logEnd": false,
+       "metadata": {
+        "ruleIndex": 1,
+        "section": "Mandatory"
+       },
+       "name": "EP-10.0.1.10-t1-a1b2c3d4",
+       "sendEventsToFMC": true,
+       "sourceNetworks": {
+        "objects": [
+         {
+          "id": "00505691-0000-0000-0000-000000000005",
+          "name": "EP-src-10.0.1.10",
+          "type": "Host"
+         }
+        ]
+       },
+       "type": "AccessRule"
+      }
+     ],
+     "paging": {
+      "count": 1,
+      "limit": 1000,
+      "offset": 0,
+      "pages": 1
+     }
+    },
+    "status": 200
+   }
+  }
+ ],
+ "header": {
+  "describes": "list_managed_rules: the complete rule list, managed rules only",
+  "origin": "SYNTHETIC. Recorded from tests/fakefmc.py, a model of a Management Center built from the vendor fact sheet and the assumptions of the module. No Management Center sent or received any part of this file; it is not evidence for an acceptance criterion (A.9.3). Secrets are replaced by the fixed marker. Written by tests/synthetic.py; do not edit by hand.",
+  "result": {
+   "error_class": null,
+   "state": null,
+   "succeeded": true
+  },
+  "scenario": "list_managed_rules",
+  "verification_items": []
+ }
+}
