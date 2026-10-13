@@ -109,6 +109,8 @@ class Job:
     result: str
     details: str = ""
     finished: bool = False
+    # A full commit (`<commit></commit>`): every administrator's changes.
+    full: bool = False
 
 
 @dataclass
@@ -634,7 +636,19 @@ class FakeFirewall:
         )
 
     def _commit(self, admin: str, cmd: str) -> WireOutcome:
-        """Start the partial commit of one administrator."""
+        """Start the partial commit of one administrator, or a full commit."""
+        if cmd == "<commit></commit>":
+            if self.commit_lock not in (None, admin):
+                return xml_answer(
+                    f"<response status='error'><msg><line>{LOCK_MESSAGE}</line>"
+                    "</msg></response>"
+                )
+            if not self.dirty:
+                return xml_answer(
+                    "<response status='success' code='19'>"
+                    "<msg>There are no changes to commit.</msg></response>"
+                )
+            return self._enqueue(admin, full=True)
         found = re.fullmatch(
             r"<commit><partial><admin><member>([^<]*)</member></admin>"
             r"</partial></commit>",
@@ -678,11 +692,13 @@ class FakeFirewall:
             if kind == "rule" and owner != member
         )
 
-    def _enqueue(self, member: str) -> WireOutcome:
-        """Start a commit job for one administrator's changes."""
+    def _enqueue(self, member: str, full: bool = False) -> WireOutcome:
+        """Start a commit job for one administrator's changes (or everyone's)."""
         job_id = str(self.next_job)
         self.next_job += 1
-        self.jobs[job_id] = Job(job_id, member, self.job_polls, self.job_result)
+        self.jobs[job_id] = Job(
+            job_id, member, self.job_polls, self.job_result, full=full
+        )
         return xml_answer(
             "<response status='success' code='19'><result><msg><line>"
             f"Commit job enqueued with jobid {job_id}</line></msg>"
@@ -695,7 +711,9 @@ class FakeFirewall:
             return
         job.finished = True
         if job.result == "OK":
-            self._apply(job.admin)
+            owners = sorted(set(self.dirty.values())) if job.full else [job.admin]
+            for owner in owners:
+                self._apply(owner)
         elif not job.details:
             job.details = "Validation Error: commit failed"
 

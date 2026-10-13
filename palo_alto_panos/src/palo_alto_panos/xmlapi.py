@@ -171,10 +171,11 @@ def keygen_request(user: str, password: str) -> HttpRequest:
 def commit_request(admin: str) -> HttpRequest:
     """Build the partial commit limited to one administrator.
 
-    This is the only commit the module can express: there is no function
-    that builds a full commit or a forced commit. The request is not
-    repeated when its first copy may have arrived, because a second copy
-    could start a second job.
+    This is the commit the module sends. The full commit
+    (`full_commit_request`) is sent only under blocked_commit_policy
+    "full_commit_with_consent" with the consent field set; no function
+    builds a forced commit. The request is not repeated when its first copy
+    may have arrived, because a second copy could start a second job.
     """
     cmd = (
         "<commit><partial><admin><member>"
@@ -183,6 +184,18 @@ def commit_request(admin: str) -> HttpRequest:
     )
     query = (("type", "commit"), ("action", "partial"), ("cmd", cmd))
     return _post(query, "commit", retry_ambiguous=False)
+
+
+def full_commit_request() -> HttpRequest:
+    """Build the full commit: every administrator's changes (`<commit></commit>`).
+
+    Sent only by blocked_commit_policy "full_commit_with_consent" when the
+    context also carries `blocked_commit_consent: true`, after a partial
+    commit was refused because of other administrators' changes. Never
+    repeated when its first copy may have arrived.
+    """
+    query = (("type", "commit"), ("cmd", "<commit></commit>"))
+    return _post(query, "full commit", retry_ambiguous=False)
 
 
 def job_request(job_id: str) -> HttpRequest:

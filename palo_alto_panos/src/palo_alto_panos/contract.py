@@ -245,6 +245,9 @@ class RuleResult:
 
     `retry_after_seconds` is set only when the fate of a commit request is
     unknown (OD-COMMIT-UNKNOWN); `observed` is set whenever a rule was read.
+    `committed_for_others` is set only when a full commit was sent under
+    blocked_commit_policy "full_commit_with_consent": the administrators
+    whose changes it committed with the module's own.
     """
 
     request_id: str
@@ -261,6 +264,7 @@ class RuleResult:
     observed: Optional[ObservedRule] = None
     retry_after_seconds: Optional[int] = None
     vendor_response: VendorResponse = field(default_factory=VendorResponse)
+    committed_for_others: Optional[List[str]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Return the JSON object of A.7."""

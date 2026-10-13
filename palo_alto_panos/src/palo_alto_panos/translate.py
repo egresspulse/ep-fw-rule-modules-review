@@ -67,7 +67,20 @@ VENDOR_OPTION_KEYS = frozenset(
         "to_zones",
         "log_setting",
         "commit_admin",
+        "blocked_commit_policy",
+        "blocked_commit_consent",
     }
+)
+# blocked_commit_policy (decided by the Client on 2026-10-12): what to do
+# when the partial commit is refused because other administrators have
+# uncommitted changes in the same rulebase. The first is the default.
+BLOCKED_UNDO_AND_RETRY = "undo_and_retry"
+BLOCKED_KEEP_STAGED = "keep_staged"
+BLOCKED_FULL_COMMIT = "full_commit_with_consent"
+BLOCKED_COMMIT_POLICIES = (
+    BLOCKED_UNDO_AND_RETRY,
+    BLOCKED_KEEP_STAGED,
+    BLOCKED_FULL_COMMIT,
 )
 BLOCK_PAYLOAD_KEYS = frozenset(
     {
@@ -140,6 +153,8 @@ class Settings:
     commit_admin: str
     placement_mode: str
     anchor: Optional[str]
+    blocked_commit_policy: str = BLOCKED_UNDO_AND_RETRY
+    blocked_commit_consent: bool = False
 
     def secrets(self) -> Set[str]:
         """Return the secret values this context holds, for redaction."""
@@ -459,6 +474,15 @@ def settings_from_context(ctx: Context) -> Settings:
         raise ValidationFailure(
             "vendor_options.commit_admin must equal credentials.username"
         )
+    policy = options.get("blocked_commit_policy", BLOCKED_UNDO_AND_RETRY)
+    if policy not in BLOCKED_COMMIT_POLICIES:
+        raise ValidationFailure(
+            "vendor_options.blocked_commit_policy must be one of "
+            + ", ".join(BLOCKED_COMMIT_POLICIES)
+        )
+    consent = options.get("blocked_commit_consent", False)
+    if not isinstance(consent, bool):
+        raise ValidationFailure("vendor_options.blocked_commit_consent must be a bool")
     mode = ctx.placement.mode
     anchor: Optional[str] = None
     if mode == "before":
@@ -483,6 +507,8 @@ def settings_from_context(ctx: Context) -> Settings:
         commit_admin=commit_admin,
         placement_mode=mode,
         anchor=anchor,
+        blocked_commit_policy=str(policy),
+        blocked_commit_consent=consent,
     )
 
 
