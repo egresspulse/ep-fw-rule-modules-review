@@ -76,13 +76,18 @@ class BenchError(AssertionError):
     """The bench could not do what a scenario asked; the test fails."""
 
 
-# The variables of the acceptance suite. The first four have no default; a
+# The variables of the acceptance suite. The first five have no default; a
 # missing one fails every lab test with this list (never a skip).
 REQUIRED_VARIABLES = (
     ("PANOS_LAB_URL", "https URL of the management interface"),
     ("PANOS_LAB_CA_FILE", "PEM file of the CA that signed its certificate"),
     ("PANOS_LAB_KEY_FILE", "file holding the API key of the narrow role"),
     ("PANOS_LAB_WIDE_KEY_FILE", "file holding the API key of the wide role"),
+    (
+        "PANOS_LAB_REFUSING_URL",
+        "https URL of a port the firewall refuses, such as "
+        "https://<management address>:8443 (P12)",
+    ),
 )
 OPTIONAL_VARIABLES = (
     ("PANOS_LAB_ADMIN", "ep-firewall-svc", "account of the narrow key"),
@@ -101,11 +106,6 @@ OPTIONAL_VARIABLES = (
     ("PANOS_LAB_FQDN", "blocked.acceptance.example", "test FQDN destination"),
     ("PANOS_LAB_DEADLINE_SECONDS", "120", "deadline of the module's adapter"),
     ("PANOS_LAB_JOB_SECONDS", "600", "longest wait for a commit job of the suite"),
-    (
-        "PANOS_LAB_REFUSING_URL",
-        "https://<host of PANOS_LAB_URL>:1",
-        "an https URL whose port refuses connections (P12)",
-    ),
     (
         "PANOS_LAB_RECORD_DIR",
         "tests/recordings/lab",
@@ -158,8 +158,6 @@ def settings_from_environment(
             raise BenchError(f"{name}: the file cannot be read as ASCII") from error
 
     url = environ["PANOS_LAB_URL"].rstrip("/")
-    host = urlsplit(url).hostname or ""
-    refusing = environ.get("PANOS_LAB_REFUSING_URL") or f"https://{host}:1"
     sources = tuple(part.strip() for part in value("PANOS_LAB_SOURCES").split(","))
     if len(sources) != 3:
         raise BenchError("PANOS_LAB_SOURCES must name three addresses")
@@ -186,7 +184,7 @@ def settings_from_environment(
         deadline_seconds=deadline,
         job_seconds=job_seconds,
         run_id=run_id or new_run_id(),
-        refusing_url=refusing,
+        refusing_url=environ["PANOS_LAB_REFUSING_URL"],
     )
 
 

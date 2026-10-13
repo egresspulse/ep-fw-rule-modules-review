@@ -146,7 +146,7 @@ The default run deselects the `lab` marker (and the retired `integration` marker
 The one command, from this folder:
 
 ```
-PANOS_LAB_URL=https://<address> PANOS_LAB_CA_FILE=<lab CA PEM> PANOS_LAB_KEY_FILE=<file with the narrow key> PANOS_LAB_WIDE_KEY_FILE=<file with the wide key> pytest -m lab -W error -p no:cacheprovider tests/acceptance
+PANOS_LAB_URL=https://<address> PANOS_LAB_CA_FILE=<lab CA PEM> PANOS_LAB_KEY_FILE=<file with the narrow key> PANOS_LAB_WIDE_KEY_FILE=<file with the wide key> PANOS_LAB_REFUSING_URL=https://<management address>:8443 pytest -m lab -W error -p no:cacheprovider tests/acceptance
 ```
 
 | Variable | Default | Meaning |
@@ -155,6 +155,7 @@ PANOS_LAB_URL=https://<address> PANOS_LAB_CA_FILE=<lab CA PEM> PANOS_LAB_KEY_FIL
 | `PANOS_LAB_CA_FILE` | required | PEM of the CA that signed its certificate |
 | `PANOS_LAB_KEY_FILE` | required | File with the API key of the narrow role (`ep-fw-api`) |
 | `PANOS_LAB_WIDE_KEY_FILE` | required | File with the API key of the wide role (`ep-fw-api-wide`), the "second administrator" |
+| `PANOS_LAB_REFUSING_URL` | required | https URL of a port the firewall refuses, such as `https://<management address>:8443`; P12 expects `UNREACHABLE` only, retryable, within the deadline |
 | `PANOS_LAB_ADMIN` | `ep-firewall-svc` | Account of the narrow key |
 | `PANOS_LAB_WIDE_ADMIN` | `ep-firewall-svc-wide` | Account of the wide key |
 | `PANOS_LAB_REST_VERSION` | `v11.1` | |
@@ -166,7 +167,6 @@ PANOS_LAB_URL=https://<address> PANOS_LAB_CA_FILE=<lab CA PEM> PANOS_LAB_KEY_FIL
 | `PANOS_LAB_FQDN` | `blocked.acceptance.example` | Test FQDN destination |
 | `PANOS_LAB_DEADLINE_SECONDS` | `120` | Deadline of the adapter under test |
 | `PANOS_LAB_JOB_SECONDS` | `600` | Longest wait for a commit of the suite itself |
-| `PANOS_LAB_REFUSING_URL` | `https://<host>:1` | A URL whose port refuses connections (P12) |
 | `PANOS_LAB_RECORD_DIR` | `tests/recordings/lab` | Recordings go to `<run id>/` inside |
 
 A missing required variable fails every lab test with the list of what is missing; nothing is skipped. Around the whole session the suite exports the running configuration before the first test and after the clean-up, compares the parts outside the run, writes `export-before.sanitized.xml`, `export-after.sanitized.xml` and `export-outside-run.diff` (every hash, key and password value replaced by REMOVED) into the run's folder, and searches every recorded file and log line for both keys in every A.8 spelling.
