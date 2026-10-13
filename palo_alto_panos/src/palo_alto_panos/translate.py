@@ -12,12 +12,24 @@ as `VALIDATION` before any request is sent.
 
 from __future__ import annotations
 
+import functools
 import ipaddress
-import json
-import math
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import (
+    AbstractSet,
+    Callable,
+    FrozenSet,
+    Any,
+    Dict,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+)
 from urllib.parse import urlsplit
 
 from . import assumptions
@@ -27,7 +39,7 @@ from .contract import (
     ManagedRule,
     ObservedRule,
 )
-from .transport import DEFAULT_TLS_FLOOR, TLS_FLOORS, HttpRequest, Pairs
+from .transport import HttpRequest, Pairs
 
 # Documented by the vendor's REST examples.
 ADDRESS_RESOURCE = "Objects/Addresses"
@@ -43,6 +55,10 @@ KIND_SERVICE = "service"
 OBJECT_DESCRIPTION = "EP managed"
 
 DEFAULT_VSYS = "vsys1"
+
+# The largest `ttl_seconds` the module accepts: far beyond any lifetime the
+# Rules Engine sets (about 31 million years), and small enough to format.
+MAX_TTL_SECONDS = 10**15
 VENDOR_OPTION_KEYS = frozenset(
     {
         "vsys",
@@ -51,7 +67,6 @@ VENDOR_OPTION_KEYS = frozenset(
         "to_zones",
         "log_setting",
         "commit_admin",
-        "tls_min_version",
     }
 )
 BLOCK_PAYLOAD_KEYS = frozenset(
@@ -89,7 +104,10 @@ _ADMIN = re.compile(r"^[A-Za-z0-9._@-]{1,63}$")
 _HOST = re.compile(r"^[A-Za-z0-9.-]{1,253}$")
 _FQDN_LABEL = re.compile(r"^[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?$")
 # A value that travels in an HTTP header must hold no control character and
-# no space, or it could end the header and begin another.
+# no space, or it could end the header and begin another. Every pattern of
+# this module is applied with `fullmatch`: with `match`, a "$" also matches
+# before a final line break, which let an API key ending in a line break
+# through to the HTTP library (security item N3).
 _HEADER_SAFE = re.compile(r"^[\x21-\x7e]+$")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -98,6 +116,7 @@ class ValidationFailure(Exception):
     """The context or a payload is not acceptable; carries the reason."""
 
     def __init__(self, detail: str) -> None:
+        """Keep the reason for the result's detail."""
         super().__init__(detail)
         self.detail = detail
 
@@ -108,9 +127,7 @@ class Settings:
 
     base_url: str
     ca_pem: str = field(repr=False)
-    tls_floor: str
     prefix: str
-    deadline_seconds: float
     credential_kind: str
     api_key: Optional[str] = field(repr=False)
     username: Optional[str]
@@ -120,7 +137,7 @@ class Settings:
     from_zones: Tuple[str, ...]
     to_zones: Tuple[str, ...]
     log_setting: Optional[str]
-    commit_admin: Optional[str]
+    commit_admin: str
     placement_mode: str
     anchor: Optional[str]
 
@@ -178,17 +195,92 @@ class ProviderPlan:
     activate: bool
 
 
+# The member lists "Match on PAN-OS" compares (section 1.2, A.2.14), in the
+# order of that list. Their keys are the same in a REST body and in the XML
+# of the running configuration.
+MATCH_LISTS = (
+    "from",
+    "to",
+    "source",
+    "destination",
+    "source-user",
+    "application",
+    "service",
+    "category",
+    "source-hip",
+    "destination-hip",
+)
+# Conformance R2-C2: match fields that 1.2 does not list and the module
+# never writes. A rule that carries one of them with a value other than
+# empty or "any" matches less traffic than the module's rule, so it is
+# CONFLICT naming the field. NOT VERIFIED (assumed, V1.15): the key names,
+# taken from the vendor's configuration schema as the web interface labels
+# it (device, IMSI, IMEI, network slice, target).
+NARROWING_KEYS = (
+    "source-device",
+    "destination-device",
+    "source-imsi",
+    "source-imei",
+    "source-nw-slice",
+    "target",
+)
+# The order in which a CONFLICT names the fields that differ (section 1.2).
+MATCH_ORDER = (
+    "from",
+    "to",
+    "source",
+    "destination",
+    assumptions.RULE_NEGATE_SOURCE_KEY,
+    assumptions.RULE_NEGATE_DESTINATION_KEY,
+    "source-user",
+    "application",
+    "service",
+    "category",
+    "source-hip",
+    "destination-hip",
+    assumptions.RULE_SCHEDULE_KEY,
+    assumptions.RULE_ACTION_KEY,
+    assumptions.RULE_DISABLED_KEY,
+    assumptions.RULE_TYPE_KEY,
+    assumptions.RULE_ICMP_UNREACHABLE_KEY,
+) + NARROWING_KEYS
+
+
 @dataclass(frozen=True)
 class RuleView:
-    """A rule as the firewall returned it, reduced to what is compared."""
+    """A rule as the firewall returned it, reduced to its match fields.
+
+    `lists` holds every member list of `MATCH_LISTS`; a list the rule does
+    not carry is empty, or ("any",) for the fields that mean "any" when
+    absent (V1.15). The comparison of section 1.2 reads only these fields.
+    """
 
     name: str
-    sources: Tuple[str, ...]
-    destinations: Tuple[str, ...]
-    services: Tuple[str, ...]
+    lists: Dict[str, Tuple[str, ...]]
     action: str
     enabled: bool
-    negated: bool = False
+    negate_source: bool = False
+    negate_destination: bool = False
+    schedule: Optional[str] = None
+    rule_type: str = assumptions.RULE_TYPE_UNIVERSAL
+    icmp_unreachable: bool = False
+    # The keys of NARROWING_KEYS the rule carries with a narrowing value.
+    narrowing: Tuple[str, ...] = ()
+
+    @property
+    def sources(self) -> Tuple[str, ...]:
+        """Return the source members."""
+        return self.lists.get("source", ())
+
+    @property
+    def destinations(self) -> Tuple[str, ...]:
+        """Return the destination members."""
+        return self.lists.get("destination", ())
+
+    @property
+    def services(self) -> Tuple[str, ...]:
+        """Return the service members."""
+        return self.lists.get("service", ())
 
 
 # ---------------------------------------------------------------------------
@@ -220,7 +312,7 @@ def check_name(value: Any, what: str, prefix: str) -> str:
         raise ValidationFailure(
             f"{what} is longer than {assumptions.NAME_MAX_LENGTH} characters"
         )
-    if not _NAME.match(value) or _NAME_NEVER.search(value):
+    if not _NAME.fullmatch(value) or _NAME_NEVER.search(value):
         raise ValidationFailure(
             f"{what} holds a character outside: {assumptions.NAME_ALLOWED_CHARACTERS}"
         )
@@ -247,15 +339,23 @@ def _base_url(mgmt_url: Any) -> str:
     if parts.path not in ("", "/") or parts.query or parts.fragment:
         raise ValidationFailure("mgmt_url must be scheme, host and port only")
     host = parts.hostname or ""
-    if not _HOST.match(host) and not _is_ip(host):
+    if not _HOST.fullmatch(host) and not _is_ip(host):
         raise ValidationFailure("mgmt_url has no valid host")
+    if not _is_ip(host):
+        # Change log N4: a name with an empty label or a label over 63
+        # characters passes the pattern above, but the resolver cannot
+        # encode it and raises UnicodeError out of every network method.
+        try:
+            host.encode("idna")
+        except UnicodeError as error:
+            raise ValidationFailure("mgmt_url host cannot be encoded") from error
     literal = f"[{host}]" if ":" in host else host
     return f"https://{literal}" + (f":{port}" if port is not None else "")
 
 
 def header_safe(value: str) -> bool:
     """Tell whether a value can travel in an HTTP header as it is."""
-    return bool(_HEADER_SAFE.match(value))
+    return bool(_HEADER_SAFE.fullmatch(value))
 
 
 def _is_ip(value: str) -> bool:
@@ -272,16 +372,6 @@ def _zones(value: Any, what: str) -> Tuple[str, ...]:
     if not isinstance(value, list) or not value:
         raise ValidationFailure(f"{what} must be a non-empty list")
     return tuple(_text(item, f"{what} entry", limit=63) for item in value)
-
-
-def _deadline(value: Any) -> float:
-    """Require a positive, finite number of seconds."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValidationFailure("deadline_seconds must be a number")
-    seconds = float(value)
-    if not math.isfinite(seconds) or seconds <= 0:
-        raise ValidationFailure("deadline_seconds must be positive and finite")
-    return seconds
 
 
 def _credentials(
@@ -315,6 +405,16 @@ def settings_from_context(ctx: Context) -> Settings:
             `vendor_options` is refused (A.5), as is `placement.mode =
             container`, which this vendor does not have (section 1.2).
     """
+    if ctx.type_faults:
+        # A.7, conformance C13: a field of the wrong JSON type is a value the
+        # module cannot accept, not a missing field.
+        names = ", ".join(ctx.type_faults)
+        raise ValidationFailure(f"context field of the wrong type: {names}")
+    if ctx.unknown_fields:
+        # A.5, A.6: a field the contract does not name is VALIDATION. The
+        # names are reported; their values are not, as one may be a secret.
+        names = ", ".join(ctx.unknown_fields)
+        raise ValidationFailure(f"unknown context field: {names}")
     if ctx.vendor != VENDOR_TAG:
         raise ValidationFailure(f"vendor must be {VENDOR_TAG}")
     base_url = _base_url(ctx.mgmt_url)
@@ -325,7 +425,7 @@ def settings_from_context(ctx: Context) -> Settings:
         raise ValidationFailure("ca_pem must hold at least one PEM certificate")
     kind, api_key, username, password = _credentials(ctx)
     prefix = _text(ctx.managed_prefix, "managed_prefix", limit=32)
-    if not _NAME.match(prefix):
+    if not _NAME.fullmatch(prefix):
         raise ValidationFailure("managed_prefix holds a character names cannot hold")
     options = ctx.vendor_options
     if not isinstance(options, Mapping):
@@ -334,10 +434,10 @@ def settings_from_context(ctx: Context) -> Settings:
     if unknown:
         raise ValidationFailure(f"unknown vendor_options key: {', '.join(unknown)}")
     vsys = options.get("vsys", DEFAULT_VSYS)
-    if not isinstance(vsys, str) or not _VSYS.match(vsys):
+    if not isinstance(vsys, str) or not _VSYS.fullmatch(vsys):
         raise ValidationFailure("vendor_options.vsys is not a valid name")
     rest_version = options.get("rest_version")
-    if not isinstance(rest_version, str) or not _REST_VERSION.match(rest_version):
+    if not isinstance(rest_version, str) or not _REST_VERSION.fullmatch(rest_version):
         raise ValidationFailure(
             "vendor_options.rest_version is required, in the form v<major>.<minor>"
         )
@@ -345,13 +445,20 @@ def settings_from_context(ctx: Context) -> Settings:
     if log_setting is not None:
         log_setting = _text(log_setting, "vendor_options.log_setting", limit=63)
     commit_admin = options.get("commit_admin", username)
-    if commit_admin is not None and (
-        not isinstance(commit_admin, str) or not _ADMIN.match(commit_admin)
-    ):
+    if commit_admin is None:
+        # OD-COMMIT-ADMIN: the module cannot learn the owner of an API key
+        # from the key, so the administrator is named in the context.
+        raise ValidationFailure(
+            "vendor_options.commit_admin is required with an API key"
+        )
+    if not isinstance(commit_admin, str) or not _ADMIN.fullmatch(commit_admin):
         raise ValidationFailure("vendor_options.commit_admin is not a valid name")
-    tls_floor = options.get("tls_min_version", DEFAULT_TLS_FLOOR)
-    if not isinstance(tls_floor, str) or tls_floor not in TLS_FLOORS:
-        raise ValidationFailure("vendor_options.tls_min_version must be 1.3 or 1.2")
+    if username is not None and commit_admin != username:
+        # OD-COMMIT-ADMIN: with a user and password the partial commit names
+        # that user; another name could commit someone else's changes.
+        raise ValidationFailure(
+            "vendor_options.commit_admin must equal credentials.username"
+        )
     mode = ctx.placement.mode
     anchor: Optional[str] = None
     if mode == "before":
@@ -361,9 +468,7 @@ def settings_from_context(ctx: Context) -> Settings:
     return Settings(
         base_url=base_url,
         ca_pem=ctx.ca_pem,
-        tls_floor=tls_floor,
         prefix=prefix,
-        deadline_seconds=_deadline(ctx.deadline_seconds),
         credential_kind=kind,
         api_key=api_key,
         username=username,
@@ -418,7 +523,9 @@ def _fqdn_value(value: Any) -> str:
     """
     if not isinstance(value, str) or not value or len(value) > 253:
         raise ValidationFailure("destination.value is not a host name")
-    if _is_ip(value) or not all(_FQDN_LABEL.match(part) for part in value.split(".")):
+    if _is_ip(value) or not all(
+        _FQDN_LABEL.fullmatch(part) for part in value.split(".")
+    ):
         raise ValidationFailure("destination.value is not a host name")
     return value
 
@@ -434,10 +541,22 @@ def _cidr_value(value: Any) -> str:
     return value
 
 
+ADDRESS_SPEC_KEYS = frozenset({"kind", "value", "object_name"})
+SERVICE_SPEC_KEYS = frozenset({"protocol", "port", "object_name"})
+
+
+def _no_unknown(raw: Mapping[str, Any], allowed: AbstractSet[str], what: str) -> None:
+    """Refuse a field of a payload object that A.6 does not define (A.7)."""
+    unknown = sorted(f"{what}.{key}" for key in raw if key not in allowed)
+    if unknown:
+        raise ValidationFailure(f"unknown payload field: {', '.join(unknown)}")
+
+
 def _address_spec(raw: Any, what: str, prefix: str, kinds: Sequence[str]) -> ObjectSpec:
     """Turn a source or destination of the payload into an address object."""
     if not isinstance(raw, Mapping):
         raise ValidationFailure(f"{what} must be an object")
+    _no_unknown(raw, ADDRESS_SPEC_KEYS, what)
     kind = raw.get("kind")
     if kind not in kinds:
         raise ValidationFailure(f"{what}.kind must be one of: {', '.join(kinds)}")
@@ -456,6 +575,7 @@ def _service_spec(raw: Any, prefix: str) -> ObjectSpec:
     """Turn the service of the payload into a service object."""
     if not isinstance(raw, Mapping):
         raise ValidationFailure("service must be an object")
+    _no_unknown(raw, SERVICE_SPEC_KEYS, "service")
     protocol = raw.get("protocol")
     if protocol not in ("tcp", "udp"):
         raise ValidationFailure("service.protocol must be tcp or udp")
@@ -480,6 +600,10 @@ def _description(payload: Mapping[str, Any]) -> str:
     if ttl is not None:
         if isinstance(ttl, bool) or not isinstance(ttl, int) or ttl < 0:
             raise ValidationFailure("ttl_seconds must be null or a whole number")
+        if ttl > MAX_TTL_SECONDS:
+            # Security finding F3: refused before it is formatted, because
+            # Python refuses to format an integer of more than 4300 digits.
+            raise ValidationFailure("ttl_seconds is out of range")
         comment = f"{comment} ttl={ttl}s".strip()
     if len(comment) > assumptions.RULE_DESCRIPTION_MAX_LENGTH:
         limit = assumptions.RULE_DESCRIPTION_MAX_LENGTH
@@ -488,7 +612,7 @@ def _description(payload: Mapping[str, Any]) -> str:
 
 
 def _common(
-    payload: Any, settings: Settings, allowed: frozenset[str]
+    payload: Any, settings: Settings, allowed: FrozenSet[str]
 ) -> Tuple[str, str, ObjectSpec, ObjectSpec, str, bool]:
     """Validate the fields the two payloads share.
 
@@ -596,36 +720,6 @@ def plan_provider_block(payload: Any, settings: Settings) -> ProviderPlan:
     )
 
 
-def provider_rule_id(deny_rule: str, pass_rule: str) -> str:
-    """Build the rule id of a provider block.
-
-    The module keeps no state between calls (A.2.10), so the id itself has
-    to name both rules for `remove_provider_block` to find them.
-    """
-    handle = {"deny_rule": deny_rule, "pass_rule": pass_rule}
-    return json.dumps(handle, sort_keys=True, separators=(",", ":"))
-
-
-def parse_provider_rule_id(rule_id: Any, prefix: str) -> Tuple[str, str]:
-    """Read a provider block rule id back into its two rule names.
-
-    Raises:
-        ValidationFailure: the id is not one `provider_rule_id` built, or a
-            name in it does not carry the managed prefix.
-    """
-    if not isinstance(rule_id, str):
-        raise ValidationFailure("rule_id must be a string")
-    try:
-        handle = json.loads(rule_id)
-    except (json.JSONDecodeError, RecursionError) as error:
-        raise ValidationFailure("rule_id is not a provider block id") from error
-    if not isinstance(handle, dict) or set(handle) != {"deny_rule", "pass_rule"}:
-        raise ValidationFailure("rule_id is not a provider block id")
-    deny = check_name(handle["deny_rule"], "rule_id.deny_rule", prefix)
-    allow = check_name(handle["pass_rule"], "rule_id.pass_rule", prefix)
-    return deny, allow
-
-
 # ---------------------------------------------------------------------------
 # Requests
 # ---------------------------------------------------------------------------
@@ -693,20 +787,10 @@ def read_rule(settings: Settings, name: str) -> HttpRequest:
     return HttpRequest("GET", path, _location(settings, name), label="read rule")
 
 
-def list_rules(
-    settings: Settings, limit: Optional[int] = None, offset: Optional[int] = None
-) -> HttpRequest:
-    """Build the list of all rules of the virtual system.
-
-    Without `limit` and `offset` this is the documented list call. The two
-    paging parameters are assumptions (see assumptions.py).
-    """
-    query = _location(settings)
-    if limit is not None:
-        query += ((assumptions.LIST_LIMIT_PARAM, str(limit)),)
-    if offset is not None:
-        query += ((assumptions.LIST_OFFSET_PARAM, str(offset)),)
-    return HttpRequest("GET", _path(settings, RULE_RESOURCE), query, label="list rules")
+def list_rules(settings: Settings) -> HttpRequest:
+    """Build the documented list of all rules of the virtual system."""
+    path = _path(settings, RULE_RESOURCE)
+    return HttpRequest("GET", path, _location(settings), label="list rules")
 
 
 def rule_fields(settings: Settings, spec: RuleSpec) -> Dict[str, Any]:
@@ -761,19 +845,51 @@ def replace_rule(settings: Settings, spec: RuleSpec) -> HttpRequest:
 def restore_entry(
     settings: Settings, resource: str, method: str, entry: Mapping[str, Any]
 ) -> HttpRequest:
-    """Build the request that writes an entry back exactly as it was read.
+    """Build the request that writes an entry back as it was read.
 
     Used only to undo a change of the same call (A.2.8): `PUT` puts a
-    changed rule back, `POST` re-creates something the call deleted.
+    changed rule back, `POST` re-creates something the call deleted. The
+    entry is written as read, without the attributes the firewall adds on
+    its own (an `@` attribute other than name, location and vsys, such as
+    `@uuid`; assumed to be refused or ignored on a write).
     """
     name = str(entry.get("@name", ""))
+    kept = {
+        key: value
+        for key, value in entry.items()
+        if not key.startswith("@") or key in ("@name", "@location", "@vsys")
+    }
     return HttpRequest(
         method,
         _path(settings, resource),
         _location(settings, name),
-        json_body={"entry": [dict(entry)]},
+        json_body={"entry": [kept]},
         label="undo",
     )
+
+
+def rule_after(order: Sequence[RuleView], name: str) -> Optional[str]:
+    """Return the name of the rule that follows `name` in an order, or None."""
+    names = [rule.name for rule in order]
+    if name not in names:
+        return None
+    index = names.index(name)
+    return names[index + 1] if index + 1 < len(names) else None
+
+
+def restore_rule(
+    settings: Settings, entry: Mapping[str, Any], successor: Optional[str]
+) -> Tuple[HttpRequest, ...]:
+    """Build the undo of a rule delete: re-create it, then put it back.
+
+    OD-REMOVE-UNDO: the rule returns to its former position, directly ahead
+    of the rule that followed it, or at the bottom when it was the last.
+    """
+    name = str(entry.get("@name", ""))
+    create = restore_entry(settings, RULE_RESOURCE, "POST", entry)
+    if successor is None:
+        return (create, move_rule(settings, name, "bottom"))
+    return (create, move_rule(settings, name, "before", successor))
 
 
 def move_rule(
@@ -831,7 +947,7 @@ def _count(value: Any) -> Optional[int]:
         return None
     if isinstance(value, int):
         return value
-    if isinstance(value, str) and _COUNT.match(value):
+    if isinstance(value, str) and _COUNT.fullmatch(value):
         return int(value)
     return None
 
@@ -846,40 +962,120 @@ def members(value: Any) -> Tuple[str, ...]:
     return ()
 
 
-def rule_view(entry: Mapping[str, Any]) -> RuleView:
-    """Reduce a rule entry of a REST answer to what the module compares."""
-    negated = any(
-        entry.get(key) == assumptions.RULE_NEGATE_ON
-        for key in assumptions.RULE_NEGATE_KEYS
-    )
-    disabled = entry.get(assumptions.RULE_DISABLED_KEY) == assumptions.RULE_DISABLED_ON
-    return RuleView(
-        name=str(entry.get("@name", "")),
-        sources=members(entry.get("source")),
-        destinations=members(entry.get("destination")),
-        services=members(entry.get("service")),
-        action=str(entry.get(assumptions.RULE_ACTION_KEY, "")),
-        enabled=not disabled,
-        negated=negated,
-    )
+def narrows(value: Any) -> bool:
+    """Tell whether a field's value restricts a rule (R2-C2).
 
-
-def rule_matches(spec: RuleSpec, view: RuleView) -> bool:
-    """Tell whether a rule on the firewall is the rule the payload asks for.
-
-    A.2.5 names source, destination and action. The module compares the
-    service as well, and treats a disabled or a negated rule as different:
-    each of them would make "already present" claim a block that the rule
-    on the firewall does not perform.
+    Empty, "any", "no" and a lone `negate: no` restrict nothing; any other
+    member, text or nested value does.
     """
-    return (
-        set(view.sources) == set(spec.sources)
-        and set(view.destinations) == set(spec.destinations)
-        and set(view.services) == set(spec.services)
-        and view.action == spec.action
-        and view.enabled
-        and not view.negated
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return value.strip().lower() not in ("", ANY, "no")
+    if isinstance(value, Mapping):
+        if "member" in value:
+            return any(member != ANY for member in members(value))
+        return any(narrows(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(narrows(item) for item in value)
+    return True
+
+
+def view_of(
+    name: str,
+    lists: Mapping[str, Tuple[str, ...]],
+    scalars: Mapping[str, Optional[str]],
+    narrowing: Tuple[str, ...] = (),
+) -> RuleView:
+    """Build a rule view from its member lists and its scalar fields.
+
+    `scalars` holds the action, the disabled flag, the two negations and
+    the schedule as the firewall wrote them (V1.15 for the key names).
+    """
+    full: Dict[str, Tuple[str, ...]] = {}
+    for key in MATCH_LISTS:
+        found = tuple(lists.get(key, ()))
+        if not found and key in assumptions.RULE_FIELDS_ANY_WHEN_ABSENT:
+            found = (ANY,)
+        full[key] = found
+    on = assumptions.RULE_NEGATE_ON
+    schedule = scalars.get(assumptions.RULE_SCHEDULE_KEY)
+    rule_type = (
+        scalars.get(assumptions.RULE_TYPE_KEY) or assumptions.RULE_TYPE_UNIVERSAL
     )
+    icmp = scalars.get(assumptions.RULE_ICMP_UNREACHABLE_KEY)
+    return RuleView(
+        name=name,
+        lists=full,
+        action=scalars.get(assumptions.RULE_ACTION_KEY) or "",
+        enabled=scalars.get(assumptions.RULE_DISABLED_KEY)
+        != assumptions.RULE_DISABLED_ON,
+        negate_source=scalars.get(assumptions.RULE_NEGATE_SOURCE_KEY) == on,
+        negate_destination=scalars.get(assumptions.RULE_NEGATE_DESTINATION_KEY) == on,
+        schedule=schedule or None,
+        rule_type=rule_type,
+        icmp_unreachable=icmp == assumptions.RULE_ICMP_UNREACHABLE_ON,
+        narrowing=narrowing,
+    )
+
+
+SCALAR_KEYS = (
+    assumptions.RULE_ACTION_KEY,
+    assumptions.RULE_DISABLED_KEY,
+    assumptions.RULE_NEGATE_SOURCE_KEY,
+    assumptions.RULE_NEGATE_DESTINATION_KEY,
+    assumptions.RULE_SCHEDULE_KEY,
+    assumptions.RULE_TYPE_KEY,
+    assumptions.RULE_ICMP_UNREACHABLE_KEY,
+)
+
+
+def rule_view(entry: Mapping[str, Any]) -> RuleView:
+    """Reduce a rule entry of a REST answer to its match fields."""
+    lists = {key: members(entry.get(key)) for key in MATCH_LISTS}
+    scalars: Dict[str, Optional[str]] = {}
+    for key in SCALAR_KEYS:
+        value = entry.get(key)
+        scalars[key] = value if isinstance(value, str) else None
+    narrowing = tuple(key for key in NARROWING_KEYS if narrows(entry.get(key)))
+    return view_of(str(entry.get("@name", "")), lists, scalars, narrowing)
+
+
+def expected_view(settings: Settings, spec: RuleSpec) -> RuleView:
+    """Return the match fields of the rule the module writes for a plan."""
+    fields = rule_fields(settings, spec)
+    return rule_view(dict(fields, **{"@name": spec.name}))
+
+
+def rule_differences(expected: RuleView, found: RuleView) -> List[str]:
+    """Return the match fields in which a rule on the firewall differs.
+
+    Section 1.2 "Match on PAN-OS" and A.2.14: every member list compared as
+    a set, the negation of source and destination, the schedule, the action
+    and the disabled state. An empty list means the rule matches the plan.
+    """
+    differing = set()
+    for key in MATCH_LISTS:
+        if set(expected.lists.get(key, ())) != set(found.lists.get(key, ())):
+            differing.add(key)
+    if expected.negate_source != found.negate_source:
+        differing.add(assumptions.RULE_NEGATE_SOURCE_KEY)
+    if expected.negate_destination != found.negate_destination:
+        differing.add(assumptions.RULE_NEGATE_DESTINATION_KEY)
+    if expected.schedule != found.schedule:
+        differing.add(assumptions.RULE_SCHEDULE_KEY)
+    if expected.action != found.action:
+        differing.add(assumptions.RULE_ACTION_KEY)
+    if expected.enabled != found.enabled:
+        differing.add(assumptions.RULE_DISABLED_KEY)
+    # Conformance C5: a rule of another type, or one that answers with ICMP
+    # unreachable, does not block what the plan asks.
+    if expected.rule_type != found.rule_type:
+        differing.add(assumptions.RULE_TYPE_KEY)
+    if expected.icmp_unreachable != found.icmp_unreachable:
+        differing.add(assumptions.RULE_ICMP_UNREACHABLE_KEY)
+    differing.update(set(expected.narrowing) ^ set(found.narrowing))
+    return [key for key in MATCH_ORDER if key in differing]
 
 
 def _same_address(wanted: str, found: Any) -> bool:
@@ -925,9 +1121,8 @@ def object_matches(spec: ObjectSpec, entry: Mapping[str, Any]) -> bool:
 
 
 def observed_rule(view: RuleView) -> ObservedRule:
-    """Return a rule as read, in the shape results carry."""
+    """Return a rule as read, in the shape of `observed` (A.7)."""
     return ObservedRule(
-        name=view.name,
         source=list(view.sources),
         destination=list(view.destinations),
         service=list(view.services),
@@ -961,6 +1156,261 @@ def placement_holds(
     if mode == "top":
         return position == 0
     return anchor in order and position + 1 == order.index(anchor)
+
+
+# ---------------------------------------------------------------------------
+# Position (A.2.14, section 1.2 "Match on PAN-OS")
+# ---------------------------------------------------------------------------
+
+Network = Union[ipaddress.IPv4Network, ipaddress.IPv6Network]
+
+
+@dataclass(frozen=True)
+class Traffic:
+    """The traffic a block rule drops, as far as the position check needs it.
+
+    Names are the object names the block rule holds. A network tuple of None
+    means the addresses are unknown to the module (`any`, or an FQDN, which
+    the module never resolves); unknown addresses overlap with everything.
+    """
+
+    from_zones: Tuple[str, ...]
+    to_zones: Tuple[str, ...]
+    source_names: Tuple[str, ...]
+    source_networks: Optional[Tuple[Network, ...]]
+    destination_names: Tuple[str, ...]
+    destination_networks: Optional[Tuple[Network, ...]]
+    service_names: Tuple[str, ...]
+    protocol: Optional[str]
+    port: Optional[int]
+
+
+def _networks(spec: ObjectSpec) -> Optional[Tuple[Network, ...]]:
+    """Return the addresses of an address object of a plan, or None (FQDN)."""
+    value = spec.fields.get(assumptions.ADDRESS_IP_NETMASK_KEY)
+    if not isinstance(value, str):
+        return None
+    return (ipaddress.ip_network(value, strict=False),)
+
+
+def _service_of(spec: ObjectSpec) -> Tuple[str, int]:
+    """Return protocol and port of the service object of a plan."""
+    protocols = spec.fields[assumptions.SERVICE_PROTOCOL_KEY]
+    protocol = next(iter(protocols))
+    return protocol, int(protocols[protocol][assumptions.SERVICE_PORT_KEY])
+
+
+def block_traffic(settings: Settings, plan: BlockPlan) -> Traffic:
+    """Return the traffic of an `apply_block_rule` plan."""
+    source, destination, service = plan.objects
+    protocol, port = _service_of(service)
+    return Traffic(
+        from_zones=settings.from_zones,
+        to_zones=settings.to_zones,
+        source_names=(source.name,),
+        source_networks=_networks(source),
+        destination_names=(destination.name,),
+        destination_networks=_networks(destination),
+        service_names=(service.name,),
+        protocol=protocol,
+        port=port,
+    )
+
+
+def provider_traffic(settings: Settings, plan: ProviderPlan) -> Traffic:
+    """Return the traffic of the deny rule of a provider block (any source)."""
+    destination, service = plan.shared_objects
+    protocol, port = _service_of(service)
+    return Traffic(
+        from_zones=settings.from_zones,
+        to_zones=settings.to_zones,
+        source_names=(ANY,),
+        source_networks=None,
+        destination_names=(destination.name,),
+        destination_networks=_networks(destination),
+        service_names=(service.name,),
+        protocol=protocol,
+        port=port,
+    )
+
+
+def rule_traffic(view: RuleView) -> Traffic:
+    """Return the traffic of a deny rule as far as its own fields tell.
+
+    Used by `activate()`, which has no payload: the members are names whose
+    addresses and ports the module does not resolve, so every rule above
+    that allows a named member counts as a possible match.
+    """
+    return Traffic(
+        from_zones=view.lists.get("from", ()),
+        to_zones=view.lists.get("to", ()),
+        source_names=view.sources,
+        source_networks=None,
+        destination_names=view.destinations,
+        destination_networks=None,
+        service_names=view.services,
+        protocol=None,
+        port=None,
+    )
+
+
+class OutOfTime(Exception):
+    """The deadline of the call ran out during a check of the rule order.
+
+    Raised by the `check` callable a caller passes to the position checks
+    (security item R2-S-F1): the work on a large rulebase is bounded by the
+    deadline like every network step.
+    """
+
+
+Check = Callable[[], None]
+
+
+def _no_check() -> None:
+    """A check that never stops the work."""
+
+
+@functools.lru_cache(maxsize=4096)
+def _literal_networks(member: str) -> Optional[Tuple[Network, ...]]:
+    """Return the addresses a literal member names, or None for a name.
+
+    A rule member may be an address written out: a network in prefix
+    notation, an IPv6 address, or a range "first-last". Conformance C6: a
+    member counts as written out only when it holds "/" or ":", because a
+    bare IPv4 address ("10.9.9.9") or an IPv4 range is also a valid object
+    name, and an object of that name may hold anything; such a member counts
+    as a possible match.
+    """
+    if "/" not in member and ":" not in member:
+        return None
+    try:
+        return (ipaddress.ip_network(member, strict=False),)
+    except ValueError:
+        pass
+    first, dash, last = member.partition("-")
+    if not dash:
+        return None
+    try:
+        low, high = ipaddress.ip_address(first), ipaddress.ip_address(last)
+        return tuple(ipaddress.summarize_address_range(low, high))
+    except ValueError, TypeError:
+        return None
+
+
+def _zones_overlap(rule: Tuple[str, ...], block: Tuple[str, ...]) -> bool:
+    """Tell whether two zone lists can meet: `any` meets every zone."""
+    return ANY in rule or ANY in block or bool(set(rule) & set(block))
+
+
+def _addresses_may_overlap(
+    members_of_rule: Tuple[str, ...],
+    names: Tuple[str, ...],
+    networks: Optional[Tuple[Network, ...]],
+    check: Check = _no_check,
+) -> bool:
+    """Tell whether a rule's address members may meet the block's addresses.
+
+    A member the module cannot resolve to addresses from the rule's own
+    fields (an object name, a group, a region, an external list) counts as a
+    possible match (section 1.2). `check` runs once per member and may stop
+    the work by raising `OutOfTime`.
+    """
+    for member in members_of_rule:
+        check()
+        if member == ANY or member in names or ANY in names:
+            return True
+        literal = _literal_networks(member)
+        if literal is None or networks is None:
+            return True
+        for mine in networks:
+            for theirs in literal:
+                if mine.version == theirs.version and mine.overlaps(theirs):
+                    return True
+    return False
+
+
+def _services_may_overlap(members_of_rule: Tuple[str, ...], traffic: Traffic) -> bool:
+    """Tell whether a rule's services may meet the block's service."""
+    for member in members_of_rule:
+        if member == ANY or member in traffic.service_names:
+            return True
+        known = assumptions.PREDEFINED_SERVICES.get(member)
+        if known is None or traffic.protocol is None:
+            return True
+        protocol, ports = known
+        if protocol == traffic.protocol and traffic.port in ports:
+            return True
+    return False
+
+
+def may_allow_same_traffic(
+    rule: RuleView, traffic: Traffic, check: Check = _no_check
+) -> bool:
+    """Tell whether a rule may allow the traffic a block rule drops.
+
+    Section 1.2: its action is allow, it is enabled, and the module cannot
+    show from the rule's own fields that it cannot match the block's zones,
+    source, destination and service. A negated source or destination is
+    taken as a possible match.
+    """
+    if rule.action != assumptions.RULE_ACTION_ALLOW or not rule.enabled:
+        return False
+    if not _zones_overlap(rule.lists.get("from", ()), traffic.from_zones):
+        return False
+    if not _zones_overlap(rule.lists.get("to", ()), traffic.to_zones):
+        return False
+    source = rule.negate_source or _addresses_may_overlap(
+        rule.sources, traffic.source_names, traffic.source_networks, check
+    )
+    destination = rule.negate_destination or _addresses_may_overlap(
+        rule.destinations,
+        traffic.destination_names,
+        traffic.destination_networks,
+        check,
+    )
+    return source and destination and _services_may_overlap(rule.services, traffic)
+
+
+def allow_rule_above(
+    order: Sequence[RuleView],
+    name: str,
+    traffic: Traffic,
+    exempt_directly_above: Optional[str] = None,
+    check: Check = _no_check,
+) -> Optional[str]:
+    """Return the first rule above `name` that may allow its traffic, or None.
+
+    `exempt_directly_above` names the pass rule of a provider block, which
+    belongs directly ahead of its deny rule (A.4.7) and is not counted there.
+    `check` runs once per rule and per member and may raise `OutOfTime`.
+    """
+    names = [rule.name for rule in order]
+    position = names.index(name)
+    for index, rule in enumerate(order[:position]):
+        check()
+        if rule.name == exempt_directly_above and index == position - 1:
+            continue
+        if may_allow_same_traffic(rule, traffic, check):
+            return rule.name
+    return None
+
+
+def pairs_as_pass_rule(allow: RuleView, deny: RuleView) -> bool:
+    """Tell whether `allow` is the pass rule of the provider block `deny`.
+
+    A.4.7, conformance C4: the pass rule allows, is enabled, and has the
+    destinations and services of its deny rule; the deny rule drops traffic
+    from any source. Only such a rule, directly ahead of its deny rule, is
+    exempt from the position check of that deny rule.
+    """
+    return (
+        allow.action == assumptions.RULE_ACTION_ALLOW
+        and allow.enabled
+        and deny.action == assumptions.RULE_ACTION_DROP
+        and deny.sources == (ANY,)
+        and set(allow.destinations) == set(deny.destinations)
+        and set(allow.services) == set(deny.services)
+    )
 
 
 def unreferenced(

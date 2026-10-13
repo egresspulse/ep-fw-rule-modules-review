@@ -8,7 +8,7 @@
       "V1.7"
     ],
     "scenario": "placement before an existing anchor rule, activate false",
-    "origin": "Written by hand from the vendor's published examples and from the assumptions of the module. No firewall sent or received any part of this file. Secrets are replaced by the fixed marker."
+    "origin": "Recorded from tests/fakefw.py, a model of a PAN-OS firewall built from the vendor's published examples, the device facts of 2026-10-09 and the assumptions of the module. No firewall sent or received any part of this file. Secrets are replaced by the fixed marker. Written by tests/synthetic.py; do not edit by hand."
   },
   "exchanges": [
     {
@@ -211,10 +211,39 @@
             "@total-count": "1",
             "entry": [
               {
-                "@location": "vsys",
-                "@vsys": "vsys1",
                 "@name": "customer-allow-web",
-                "action": "allow"
+                "from": {
+                  "member": [
+                    "trust"
+                  ]
+                },
+                "to": {
+                  "member": [
+                    "untrust"
+                  ]
+                },
+                "source": {
+                  "member": [
+                    "10.9.9.0/24"
+                  ]
+                },
+                "destination": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "application": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "service": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "action": "allow",
+                "log-end": "yes"
               }
             ]
           }
@@ -484,6 +513,131 @@
           "@status": "success",
           "@code": "20",
           "msg": "command succeeded"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/restapi/v11.1/Policies/SecurityRules",
+        "query": [
+          [
+            "location",
+            "vsys"
+          ],
+          [
+            "vsys",
+            "vsys1"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "@status": "success",
+          "@code": "19",
+          "result": {
+            "@count": "2",
+            "@total-count": "2",
+            "entry": [
+              {
+                "@location": "vsys",
+                "@vsys": "vsys1",
+                "@name": "EP-10-0-1-10-t1-a1b2c3d4",
+                "from": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "to": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "source": {
+                  "member": [
+                    "EP-src-10-0-1-10"
+                  ]
+                },
+                "destination": {
+                  "member": [
+                    "EP-dst-blocked-a-lab-example"
+                  ]
+                },
+                "source-user": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "category": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "application": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "service": {
+                  "member": [
+                    "EP-svc-tcp-443"
+                  ]
+                },
+                "source-hip": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "destination-hip": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "action": "drop",
+                "log-end": "yes",
+                "description": "ticket=1234"
+              },
+              {
+                "@name": "customer-allow-web",
+                "from": {
+                  "member": [
+                    "trust"
+                  ]
+                },
+                "to": {
+                  "member": [
+                    "untrust"
+                  ]
+                },
+                "source": {
+                  "member": [
+                    "10.9.9.0/24"
+                  ]
+                },
+                "destination": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "application": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "service": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "action": "allow",
+                "log-end": "yes"
+              }
+            ]
+          }
         }
       }
     }

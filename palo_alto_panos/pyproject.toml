@@ -1,13 +1,14 @@
 # Tool configuration only. The module has no runtime dependency beyond the
-# Python standard library; the test tools come from the surrounding virtual
-# environment and are not declared here.
+# Python standard library; its test and lint tools are pinned in
+# requirements-dev.txt next to this file (A.3).
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "tests"]
 testpaths = ["tests"]
-addopts = "--strict-markers -m 'not integration'"
+addopts = "--strict-markers -m 'not lab and not integration'"
 markers = [
-    "integration: needs a lab PAN-OS firewall; skipped unless PANOS_LAB_URL is set",
+    "lab: drives a real PAN-OS firewall (tests/acceptance); deselected by default, never skipped",
+    "integration: retired marker of the pilot's integration suite; deselected by default",
 ]
 
 [tool.coverage.run]

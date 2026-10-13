@@ -7,7 +7,7 @@
       "V1.7"
     ],
     "scenario": "verify_status: the rule is in neither configuration",
-    "origin": "Written by hand from the vendor's published examples and from the assumptions of the module. No firewall sent or received any part of this file. Secrets are replaced by the fixed marker."
+    "origin": "Recorded from tests/fakefw.py, a model of a PAN-OS firewall built from the vendor's published examples, the device facts of 2026-10-09 and the assumptions of the module. No firewall sent or received any part of this file. Secrets are replaced by the fixed marker. Written by tests/synthetic.py; do not edit by hand."
   },
   "exchanges": [
     {
@@ -17,15 +17,11 @@
         "query": [
           [
             "type",
-            "config"
+            "op"
           ],
           [
-            "action",
-            "show"
-          ],
-          [
-            "xpath",
-            "/config/devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules/entry[@name='EP-10-0-1-10-t1-a1b2c3d4']"
+            "cmd",
+            "<show><config><running><xpath>devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules/entry[@name='EP-10-0-1-10-t1-a1b2c3d4']</xpath></running></config></show>"
           ]
         ],
         "headers": {
@@ -35,6 +31,29 @@
       "response": {
         "status": 200,
         "text": "<response status=\"error\"><msg><line>No such node</line></msg></response>"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/",
+        "query": [
+          [
+            "type",
+            "op"
+          ],
+          [
+            "cmd",
+            "<show><config><running><xpath>devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules</xpath></running></config></show>"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "text": "<response status=\"success\"><result total-count=\"0\" count=\"0\"><rules></rules></result></response>"
       }
     },
     {

@@ -126,7 +126,8 @@ def test_password_with_reserved_characters_is_redacted_in_encoded_form() -> None
 def test_field_names_are_enough_without_a_known_secret() -> None:
     """Text in the shapes the module meets is cleaned by name alone."""
     samples = {
-        "user=u&password=FAKE-1&x=1": "user=u&password=" + MARKER + "&x=1",
+        # A.5 lists the user name as a secret field (security item S-N6).
+        "user=u&password=FAKE-1&x=1": f"user={MARKER}&password={MARKER}&x=1",
         "/api/?type=keygen&key=FAKE-2": "/api/?type=keygen&key=" + MARKER,
         '{"api_key": "FAKE-3", "a": 1}': '{"api_key": "' + MARKER + '", "a": 1}',
         "<result><key>FAKE-4</key></result>": "<result><key>"
@@ -163,3 +164,20 @@ def test_longer_secret_is_replaced_before_a_secret_it_contains() -> None:
     """A secret that contains another leaves no tail behind."""
     cleaned = redact("value FAKE-ABC-DEF end", ["FAKE-ABC", "FAKE-ABC-DEF"])
     assert cleaned == f"value {MARKER} end"
+
+
+def test_lower_case_percent_escapes_of_a_secret_are_redacted() -> None:
+    """S-N7: "%2f" as well as "%2F", for both URL encodings."""
+    secret = "FAKE/key+value=="
+    for echoed in ("FAKE%2fkey%2bvalue%3d%3d", "FAKE%2fkey%2bvalue%3d%3d&x=1"):
+        assert secret not in redact(echoed, [secret])
+        assert "%2f" not in redact(echoed, [secret])
+    assert redact("FAKE%2Fkey%2Bvalue%3D%3D", [secret]) == MARKER
+
+
+def test_a_key_with_a_slash_encoded_with_the_slash_kept_is_redacted() -> None:
+    """R2-S-F7: "a/b+c" echoed as "a/b%2Bc" (quote with its default safe)."""
+    secret = "FAKE/key+value=="
+    echoed = "url=https://fw/api?key=x&echo=FAKE/key%2Bvalue%3D%3D&z=1"
+    assert "FAKE/key%2Bvalue" not in redact(echoed, [secret])
+    assert redact("FAKE/key%2bvalue%3d%3d", [secret]) == MARKER

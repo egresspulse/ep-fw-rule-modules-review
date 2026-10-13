@@ -8,6 +8,8 @@ Three layers, each small enough to test alone:
 * `UrllibWire` sends one request and reports one outcome. Its opener holds
   no redirect handler and no proxy handler, so a 3xx answer comes back as an
   answer and proxy settings of the environment are never read (A.2.13).
+  Its connection class bounds every blocking step of the exchange by one
+  moment, the end of the request's share of the deadline (OD-DEADLINE).
 * `Transport` applies the retry rules of A.7 inside a deadline budget
   (A.2.11) and writes one structured log line per attempt (A.8).
 
@@ -19,6 +21,8 @@ from __future__ import annotations
 
 import email.utils
 import http.client
+import io
+import ipaddress
 import json
 import logging
 import re
@@ -28,17 +32,33 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Optional, Protocol, Set, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Protocol,
+    Set,
+    Tuple,
+    Union,
+    cast,
+)
 from urllib.parse import quote, urlencode
 
 from . import assumptions
 from .classify import (
+    FAILURE_ADDRESS,
     FAILURE_DEADLINE,
+    FAILURE_INVALID,
+    FAILURE_OVERSIZE,
     FAILURE_TIMEOUT,
     FAILURE_TLS,
     FAILURE_UNREACHABLE,
 )
-from .redact import redact
+from .limits import MAX_ANSWER_BYTES
+from .redact import redact, redact_and_cut
 
 LOGGER_NAME = "palo_alto_panos"
 
@@ -53,22 +73,25 @@ BACKOFF_CAP_SECONDS = 8.0
 # cover a TLS handshake and an answer, and the call returns TIMEOUT instead.
 MIN_ATTEMPT_SECONDS = 0.25
 
-# A vendor answer larger than this is cut and then fails to parse, which the
-# callers classify as VENDOR_ERROR. It bounds memory against a faulty peer.
-MAX_BODY_BYTES = 64 * 1024 * 1024
+# The time kept free at the end of every attempt for the module to classify
+# the outcome and build its result, so that the call itself returns before
+# its deadline and not merely the socket (OD-DEADLINE).
+RETURN_MARGIN_SECONDS = 0.05
+
+# Answers are read in chunks of this size. An answer larger than
+# `limits.MAX_ANSWER_BYTES` is refused, never cut (OD-SIZE).
 _READ_CHUNK_BYTES = 64 * 1024
 
-# The protocol floors the context may select. 1.3 is the house floor and the
-# default. 1.2 exists only because nobody has confirmed that the management
-# interface of every supported PAN-OS release negotiates 1.3.
-TLS_FLOORS: Dict[str, ssl.TLSVersion] = {
-    "1.3": ssl.TLSVersion.TLSv1_3,
-    "1.2": ssl.TLSVersion.TLSv1_2,
-}
-DEFAULT_TLS_FLOOR = "1.3"
-# With the 1.2 floor only forward-secret AEAD suites are offered: no CBC
-# mode, no static RSA key exchange. TLS 1.3 suites are AEAD by definition.
-_TLS12_CIPHERS = "ECDHE+AESGCM:ECDHE+CHACHA20"
+# The longest response body a DEBUG log line carries, after redaction.
+DEBUG_BODY_CHARACTERS = 4096
+
+# The label of the key request (type=keygen), whose answer is never logged.
+KEYGEN_LABEL = "keygen"
+
+# TLS 1.3 only, with no option (OD-TLS, decided by the Client on 2026-10-11).
+# PAN-OS 11.1.15 negotiates TLS 1.3 on its management interface (VERIFIED
+# 2026-10-09). A firewall that cannot negotiate it is error class TLS.
+TLS_VERSION = ssl.TLSVersion.TLSv1_3
 
 # What reading a `Retry-After` date can raise.
 _NOT_A_DATE = (TypeError, ValueError, OverflowError, OSError)
@@ -153,35 +176,231 @@ class Wire(Protocol):
         ...
 
 
-def build_tls_context(ca_pem: str, floor: str = DEFAULT_TLS_FLOOR) -> ssl.SSLContext:
+def build_tls_context(ca_pem: str) -> ssl.SSLContext:
     """Build the TLS client context for one firewall.
 
     Parameters:
         ca_pem: the CA bundle of the connection context, PEM text.
-        floor: the lowest protocol version to accept, a key of `TLS_FLOORS`.
 
     Returns:
         A context that trusts the given bundle only (the system trust store
         is not loaded), verifies the certificate chain and the host name, and
-        refuses every protocol version below the floor.
+        speaks TLS 1.3 and nothing else (A.2.12, OD-TLS). There is no
+        parameter that lowers the version or turns verification off.
 
     Raises:
         ssl.SSLError: `ca_pem` holds no certificate the library can load.
-        KeyError: `floor` is not a key of `TLS_FLOORS`.
     """
     # With `cadata` given, create_default_context loads that bundle and does
     # not load the system trust store.
     context = ssl.create_default_context(cadata=ca_pem)
     context.check_hostname = True
     context.verify_mode = ssl.CERT_REQUIRED
-    context.minimum_version = TLS_FLOORS[floor]
-    if floor != DEFAULT_TLS_FLOOR:
-        context.set_ciphers(_TLS12_CIPHERS)
+    context.minimum_version = TLS_VERSION
+    context.maximum_version = TLS_VERSION
     return context
+
+
+class UnsentTimeoutError(TimeoutError):
+    """The deadline passed before the request could have left: during name
+    resolution, the connection or the TLS handshake."""
+
+
+def _left(end: float) -> float:
+    """Return the seconds left until `end`; raise once none are left."""
+    left = end - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("the deadline of the call has passed")
+    return left
+
+
+def resolve(host: str, port: int, end: float) -> List[Tuple[Any, ...]]:
+    """Return the socket addresses of a host, as `getaddrinfo` gives them.
+
+    An IP literal needs no resolution and is returned as it is. For a name,
+    `getaddrinfo` is the only resolver of the standard library and it takes
+    no timeout; a thread to bound it is not allowed (A.2.11). The module
+    checks the deadline before the lookup and again after it, and fails the
+    request as TIMEOUT when the lookup ended past it. What is bounded: the
+    call never starts a lookup after its deadline and never connects after a
+    lookup that outlasted it. What is not bounded: one lookup in progress,
+    which the system resolver ends by its own timeout (on Linux with glibc,
+    `timeout` and `attempts` of resolv.conf; by default 5 seconds per try).
+    A Client that needs the bound to be exact gives `mgmt_url` an IP literal.
+    """
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        family = socket.AF_INET6 if literal.version == 6 else socket.AF_INET
+        sockaddr: Tuple[Any, ...] = (host, port)
+        if literal.version == 6:
+            sockaddr = (host, port, 0, 0)
+        return [(family, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", sockaddr)]
+    if end - time.monotonic() <= 0:
+        raise UnsentTimeoutError("no time was left for name resolution")
+    found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    if end - time.monotonic() <= 0:
+        raise UnsentTimeoutError("name resolution outlasted the deadline")
+    return [tuple(info) for info in found]
+
+
+def _connect(host: str, port: int, end: float) -> socket.socket:
+    """Open a TCP connection to the first address of the host, by `end`.
+
+    `host` is an IP literal when the adapter has resolved the name already
+    (OD-ADDR); then no lookup happens here.
+    """
+    family, kind, proto, _, sockaddr = resolve(host, port, end)[0]
+    sock = socket.socket(family, kind, proto)
+    try:
+        sock.settimeout(_left(end))
+        sock.connect(sockaddr)
+    except TimeoutError as error:
+        sock.close()
+        raise UnsentTimeoutError("the connection was not made in time") from error
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
+class BoundedSocket:
+    """A connected TLS socket whose every blocking step ends by one moment.
+
+    Before each send and each receive the socket timeout is set to the time
+    left until `end`; once nothing is left the step fails with TimeoutError.
+    A peer that sends its status line, its headers or its body one byte at a
+    time therefore cannot hold a call past its deadline (security finding
+    F1, conformance finding 4). `makefile` and the reference count mirror
+    `socket.socket`, so that `http.client` can close the connection while
+    the answer is still being read from it.
+    """
+
+    def __init__(self, sock: ssl.SSLSocket, end: float) -> None:
+        """Wrap a connected socket; `end` is a `time.monotonic` moment."""
+        self._sock = sock
+        self._end = end
+        self._io_refs = 0
+        self._closed = False
+
+    def _arm(self) -> None:
+        """Set the socket timeout to the time left, or fail."""
+        self._sock.settimeout(_left(self._end))
+
+    def sendall(self, data: bytes) -> None:
+        """Send all of `data` by the deadline."""
+        self._arm()
+        self._sock.sendall(data)
+
+    def send(self, data: bytes) -> int:
+        """Send part of `data` by the deadline."""
+        self._arm()
+        return self._sock.send(data)
+
+    def recv_into(self, buffer: Any, nbytes: int = 0, flags: int = 0) -> int:
+        """Receive into a buffer by the deadline."""
+        self._arm()
+        return self._sock.recv_into(buffer, nbytes, flags)
+
+    def makefile(self, mode: str = "rb", *args: Any, **kwargs: Any) -> Any:
+        """Return a buffered reader over this socket (reading only)."""
+        if mode != "rb":
+            raise ValueError("only reading in binary mode is supported")
+        self._io_refs += 1
+        return io.BufferedReader(socket.SocketIO(cast(Any, self), "rb"))
+
+    def fileno(self) -> int:
+        """Return the file descriptor of the wrapped socket."""
+        return self._sock.fileno()
+
+    def _decref_socketios(self) -> None:
+        """Close for real once the last reader and the owner let go."""
+        self._io_refs -= 1
+        if self._closed and self._io_refs <= 0:
+            self._sock.close()
+
+    def close(self) -> None:
+        """Close now, or once the last open reader is closed."""
+        self._closed = True
+        if self._io_refs <= 0:
+            self._sock.close()
+
+
+class BoundedHTTPSConnection(http.client.HTTPSConnection):
+    """An HTTPS connection whose whole exchange ends by one moment.
+
+    `timeout` (the request's share of the deadline) is turned into an end
+    moment when the connection is built. Name resolution is checked against
+    it (`resolve`), the TCP connection and the TLS handshake each get the
+    time left as their timeout (both are bounded as a whole by the socket
+    layer), and the connected socket is a `BoundedSocket`.
+    """
+
+    def __init__(
+        self,
+        host: str,
+        /,
+        *,
+        port: Optional[int] = None,
+        timeout: float = 0.0,
+        source_address: Optional[Tuple[str, int]] = None,
+        blocksize: int = 8192,
+        context: Optional[ssl.SSLContext] = None,
+        address: Optional[str] = None,
+    ) -> None:
+        """Build the connection; nothing is sent before `connect`.
+
+        `context` is required; it has a default only to keep the signature
+        `urllib` expects of a connection class. `address`, when given, is the
+        IP address to connect to in place of resolving `host` (OD-ADDR); the
+        certificate is still verified against `host`.
+        """
+        if context is None:
+            raise ValueError("a TLS context is required")
+        super().__init__(host, port, timeout=timeout, context=context)
+        self._tls = context
+        self._address = address
+        self._end = time.monotonic() + float(timeout)
+
+    def connect(self) -> None:
+        """Resolve, connect and shake hands, each by the end moment."""
+        raw = _connect(self._address or self.host, self.port, self._end)
+        try:
+            raw.settimeout(_left(self._end))
+            tls = self._tls.wrap_socket(raw, server_hostname=self.host)
+        except TimeoutError as error:
+            raw.close()
+            raise UnsentTimeoutError(
+                "the TLS handshake was not done in time"
+            ) from error
+        except BaseException:
+            raw.close()
+            raise
+        self.sock = cast(Any, BoundedSocket(tls, self._end))
+
+
+class BoundedHTTPSHandler(urllib.request.HTTPSHandler):
+    """The HTTPS handler of `urllib`, opening `BoundedHTTPSConnection`."""
+
+    def __init__(self, context: ssl.SSLContext, address: Optional[str] = None) -> None:
+        """Keep the one TLS context and the address to connect to."""
+        super().__init__(context=context)
+        self._tls = context
+        self._address = address
+
+    def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        """Open the request on a bounded connection."""
+        return self.do_open(
+            BoundedHTTPSConnection, req, context=self._tls, address=self._address
+        )
 
 
 def _failure_from(error: BaseException) -> WireFailure:
     """Map a transport exception to the failure kinds of the classifier."""
+    if isinstance(error, UnsentTimeoutError):
+        return WireFailure(FAILURE_TIMEOUT, str(error), False)
     if isinstance(error, ssl.SSLCertVerificationError):
         reason = getattr(error, "verify_message", None) or "verification failed"
         return WireFailure(FAILURE_TLS, f"certificate did not verify: {reason}", False)
@@ -205,14 +424,23 @@ class UrllibWire:
     The opener is assembled by hand instead of with `build_opener`, which
     would add a proxy handler fed from the environment and a redirect
     handler. Without a redirect handler a 3xx answer reaches the default
-    error handler and is returned as an answer, never followed.
+    error handler and is returned as an answer, never followed. The HTTPS
+    handler opens `BoundedHTTPSConnection`, so `timeout` of `send` bounds the
+    whole exchange, not each step of it.
     """
 
-    def __init__(self, ca_pem: str, tls_floor: str = DEFAULT_TLS_FLOOR) -> None:
-        context = build_tls_context(ca_pem, tls_floor)
+    def __init__(self, ca_pem: str, address: Optional[str] = None) -> None:
+        """Build the opener for one CA bundle (see `build_tls_context`).
+
+        `address` is the IP address the adapter resolved for the host of
+        `mgmt_url` and checked (OD-ADDR); every connection goes to it, and
+        the certificate is verified against the host name of the URL.
+        Without it the wire resolves the host itself.
+        """
+        context = build_tls_context(ca_pem)
         self._opener = urllib.request.OpenerDirector()
         self.handlers: Tuple[urllib.request.BaseHandler, ...] = (
-            urllib.request.HTTPSHandler(context=context),
+            BoundedHTTPSHandler(context, address),
             urllib.request.HTTPDefaultErrorHandler(),
             urllib.request.HTTPErrorProcessor(),
             urllib.request.UnknownHandler(),
@@ -247,6 +475,9 @@ class UrllibWire:
                     payload = _read_bounded(error, started, timeout)
                 except (OSError, http.client.HTTPException) as broken:
                     return _failure_from(broken)
+                except _OversizeError:
+                    detail = f"the answer is larger than {MAX_ANSWER_BYTES} bytes"
+                    return WireFailure(FAILURE_OVERSIZE, detail)
                 return WireResponse(error.code, _lower(error.headers), payload)
         except urllib.error.URLError as error:
             reason = error.reason
@@ -255,6 +486,14 @@ class UrllibWire:
             return WireFailure(FAILURE_UNREACHABLE, "no connection", False)
         except (OSError, http.client.HTTPException) as error:
             return _failure_from(error)
+        except _OversizeError:
+            detail = f"the answer is larger than {MAX_ANSWER_BYTES} bytes"
+            return WireFailure(FAILURE_OVERSIZE, detail)
+        except ValueError:
+            # The HTTP library refuses a header or URL it cannot send, and its
+            # message quotes the value, which may be a key. Nothing of the
+            # message is kept (security item N3); nothing was sent.
+            return WireFailure(FAILURE_INVALID, "the request could not be sent", False)
 
 
 def _lower(headers: Any) -> Dict[str, str]:
@@ -268,24 +507,39 @@ def _read_bounded(answer: Any, started: float, timeout: float) -> bytes:
     The socket timeout bounds one read; a peer that sends a byte at a time
     could stretch the body far past it. Checking the clock between chunks
     keeps the whole request inside its share of the budget.
+
+    Raises:
+        _OversizeError: the answer announces, or delivers, more than
+            `MAX_ANSWER_BYTES`; it is refused, never cut (OD-SIZE).
     """
+    declared = answer.headers.get("Content-Length") if answer.headers else None
+    if declared is not None and declared.strip().isdigit():
+        if len(declared.strip()) > 12 or int(declared) > MAX_ANSWER_BYTES:
+            raise _OversizeError()
     chunks = []
     size = 0
-    while size <= MAX_BODY_BYTES:
+    while True:
         chunk = answer.read(_READ_CHUNK_BYTES)
         if not chunk:
             break
         chunks.append(chunk)
         size += len(chunk)
+        if size > MAX_ANSWER_BYTES:
+            raise _OversizeError()
         if time.monotonic() - started > timeout:
             raise TimeoutError("the answer did not finish in time")
     return b"".join(chunks)
+
+
+class _OversizeError(Exception):
+    """An answer over the ceiling of OD-SIZE; never leaves this module."""
 
 
 class Deadline:
     """The time budget of one call (A.2.11), on an injected clock."""
 
     def __init__(self, clock: Callable[[], float], seconds: float) -> None:
+        """Start the budget now, on the given clock."""
         self._clock = clock
         self._end = clock() + seconds
 
@@ -321,7 +575,7 @@ def parse_retry_after(value: Optional[str], now: float) -> Optional[float]:
     if value is None:
         return None
     text = value.strip()
-    if _SECONDS.match(text):
+    if _SECONDS.fullmatch(text):
         return float(text)
     try:
         moment = email.utils.parsedate_to_datetime(text)
@@ -354,7 +608,12 @@ def should_retry(outcome: WireOutcome, request: HttpRequest) -> bool:
     left, and one the vendor refused for rate, is always safe to repeat.
     """
     if isinstance(outcome, WireFailure):
-        if outcome.kind == FAILURE_TLS:
+        if outcome.kind in (
+            FAILURE_TLS,
+            FAILURE_INVALID,
+            FAILURE_OVERSIZE,
+            FAILURE_ADDRESS,
+        ):
             return False
         return (not outcome.sent) or request.retry_ambiguous
     if outcome.status == assumptions.HTTP_STATUS_RATE_LIMITED:
@@ -402,6 +661,7 @@ class Transport:
         jitter: Callable[[float, float], float],
         secrets: Set[str],
         log_fields: Dict[str, Any],
+        log_secrets: Iterable[str] = (),
     ) -> None:
         """Bind the transport to one call.
 
@@ -415,6 +675,11 @@ class Transport:
                 which adds a key obtained during the call.
             log_fields: fields every log line of the call carries
                 (`request_id`, `method`).
+            log_secrets: values kept out of log lines only, not out of
+                results: the user name of a user and password (A.5 lists
+                it as a secret field; security item S-N6). A result keeps
+                it, because the user name is also the commit administrator
+                and may be part of a rule description.
         """
         self._wire = wire
         self._base_url = base_url
@@ -422,6 +687,7 @@ class Transport:
         self._sleep = sleep
         self._jitter = jitter
         self._secrets = secrets
+        self._log_secrets = frozenset(value for value in log_secrets if value)
         self._log_fields = log_fields
         self._logger = logging.getLogger(LOGGER_NAME)
 
@@ -455,7 +721,10 @@ class Transport:
                     delivered=delivered,
                 )
             started = self._clock()
-            outcome = self._wire.send(url, request.method, all_headers, body, remaining)
+            share = remaining - RETURN_MARGIN_SECONDS
+            outcome = _within_ceiling(
+                self._wire.send(url, request.method, all_headers, body, share)
+            )
             elapsed_ms = int((self._clock() - started) * 1000)
             self._log_attempt(request, outcome, attempt, elapsed_ms)
             delivered = delivered or isinstance(outcome, WireResponse) or outcome.sent
@@ -496,15 +765,33 @@ class Transport:
         else:
             fields["status"] = None
             fields["failure"] = outcome.kind
-        self._logger.info(json.dumps(redact(fields, self._secrets), sort_keys=True))
+        hidden = set(self._secrets) | self._log_secrets
+        self._logger.info(json.dumps(redact(fields, hidden), sort_keys=True))
         if self._logger.isEnabledFor(logging.DEBUG):
             debug: Dict[str, Any] = dict(fields)
             debug["event"] = "http_body"
             debug["target"] = request.target()
             debug["request_body"] = request.json_body or dict(request.form or ())
-            if isinstance(outcome, WireResponse):
-                debug["response_body"] = outcome.body[:4096]
-            self._logger.debug(json.dumps(redact(debug, self._secrets), sort_keys=True))
+            if request.label == KEYGEN_LABEL:
+                # The answer of the key request is the key itself: its body
+                # is never logged, redaction or not (security item S-N8).
+                debug["response_body"] = "(omitted: answer of the key request)"
+            elif isinstance(outcome, WireResponse):
+                # Redacted whole, then cut (A.8, security finding F4).
+                debug["response_body"] = redact_and_cut(
+                    outcome.body.decode("utf-8", errors="replace"),
+                    hidden,
+                    DEBUG_BODY_CHARACTERS,
+                )
+            self._logger.debug(json.dumps(redact(debug, hidden), sort_keys=True))
+
+
+def _within_ceiling(outcome: WireOutcome) -> WireOutcome:
+    """Refuse an answer over the ceiling, whatever wire delivered it."""
+    if isinstance(outcome, WireResponse) and len(outcome.body) > MAX_ANSWER_BYTES:
+        detail = f"the answer is larger than {MAX_ANSWER_BYTES} bytes"
+        return WireFailure(FAILURE_OVERSIZE, detail)
+    return outcome
 
 
 def _reply_from(outcome: WireOutcome, attempts: int, delivered: bool) -> Reply:

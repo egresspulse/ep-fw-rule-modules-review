@@ -105,9 +105,12 @@ def test_unknown_class_is_not_retryable() -> None:
         (11, None, "VENDOR_ERROR"),
         (12, None, "VENDOR_ERROR"),
         (99, None, "VENDOR_ERROR"),
-        (99, 12, "VALIDATION"),
-        (99, 13, "NOT_FOUND"),
-        (99, 16, "AUTH_FAILED"),
+        (99, 12, "VENDOR_ERROR"),
+        (99, 13, "VENDOR_ERROR"),
+        (99, 16, "VENDOR_ERROR"),
+        (9, 7, "VENDOR_ERROR"),
+        (5, 8, "NOT_FOUND"),
+        (6, 7, "CONFLICT"),
     ],
 )
 def test_rest_error_code_rows(code: int, cause: Optional[int], expected: str) -> None:
@@ -268,14 +271,41 @@ def test_xml_error_code_rows(code: str, expected: str, stale: bool) -> None:
     assert verdict.vendor_code == code
 
 
-def test_xml_403_with_insufficient_rights_is_permission_denied() -> None:
-    """Section 1.5: 403 without a credential text is a privilege problem."""
+def test_xml_403_with_the_role_refusal_text_is_permission_denied() -> None:
+    """Section 1.5, VERIFIED text: a missing privilege; no renewal.
+
+    The pilot added `stale_key`, so a missing privilege cost a key request.
+    """
+    text = "API Error: Type [config] not authorized for user role."
     for status, code in ((403, "403"), (403, None), (200, "403")):
-        verdict = classify_xml(status, "error", code, "Unauthorized request")
+        verdict = classify_xml(status, "error", code, text)
         assert verdict.error_class == "PERMISSION_DENIED"
         assert verdict.retryable is False
-        # The vendor uses 403 for a refused key too, so one renewal is tried.
-        assert verdict.stale_key is True
+        assert verdict.stale_key is False
+    plain = classify_xml(403, None, None, text)
+    assert plain.error_class == "PERMISSION_DENIED"
+
+
+def test_xml_403_with_any_other_text_is_vendor_error() -> None:
+    """OD-ERRTABLE, section 1.5: an XML 403 matching neither text."""
+    for status, code in ((403, "403"), (403, None), (200, "403")):
+        verdict = classify_xml(status, "error", code, "Unauthorized request")
+        assert verdict.error_class == "VENDOR_ERROR"
+        assert verdict.stale_key is False
+
+
+def test_unnamed_rest_code_ignores_its_causes() -> None:
+    """OD-ERRTABLE: the top-level code decides; causes refine code 3 only.
+
+    The pilot read a `panui_mgmt` cause 7 under an unnamed code as
+    NOT_FOUND, which could report a failed request as an absent rule.
+    """
+    body = {
+        "code": 9,
+        "message": "Failed precondition",
+        "details": [{"causes": [{"code": 7, "module": "panui_mgmt"}]}],
+    }
+    assert classify_rest(400, body).error_class == "VENDOR_ERROR"
 
 
 def test_xml_403_with_a_credential_text_is_auth_failed() -> None:

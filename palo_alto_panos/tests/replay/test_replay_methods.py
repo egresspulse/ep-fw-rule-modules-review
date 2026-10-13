@@ -10,9 +10,9 @@ The recordings are synthetic: no firewall produced them.
 from __future__ import annotations
 
 import json
-from typing import List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-import pytest
+import support
 from support import (
     DST_OBJECT,
     FAKE_API_KEY,
@@ -23,7 +23,6 @@ from support import (
     SVC_OBJECT,
     FakeClock,
     ReplayWire,
-    adapter_with,
     block_payload,
     deleted_names,
     is_write,
@@ -32,13 +31,15 @@ from support import (
     provider_payload,
 )
 
-from palo_alto_panos import IncompleteListError, PaloAltoPanosAdapter
+from palo_alto_panos import PaloAltoPanosAdapter
 
-PROVIDER_ID = json.dumps(
-    {"deny_rule": "EP-provider-a-deny", "pass_rule": "EP-provider-a-pass"},
-    sort_keys=True,
-    separators=(",", ":"),
-)
+# OD-PROVIDER-ID: the rule id of a provider block is the name of its deny rule.
+PROVIDER_ID = "EP-provider-a-deny"
+
+
+def adapter_with(wire: Any, clock: Optional[FakeClock] = None) -> PaloAltoPanosAdapter:
+    """Return a test adapter that sends the V1.21 proof as a recording shows."""
+    return support.adapter_with(wire, clock, proven=False)
 
 
 def writes_of(wire: ReplayWire) -> List[Tuple[str, str]]:
@@ -49,8 +50,9 @@ def writes_of(wire: ReplayWire) -> List[Tuple[str, str]]:
 def test_capabilities_sends_nothing() -> None:
     """A.4.1: the descriptor is static and reports the section 1.1 values."""
 
-    def no_wire(ca_pem: str, floor: str) -> ReplayWire:
-        raise AssertionError("capabilities must not build a transport")
+    def no_wire(ca_pem: str, address: str) -> ReplayWire:
+        """Fail the test: no wire may be built."""
+        raise support.refuse("capabilities must not build a transport")
 
     caps = PaloAltoPanosAdapter(no_wire).capabilities()
     assert caps.vendor == "palo_alto_panos"
@@ -60,7 +62,9 @@ def test_capabilities_sends_nothing() -> None:
     assert caps.max_rule_name_length == 63
     assert caps.max_comment_length == 1024
     assert caps.fqdn_max_resolved_addresses == 32
-    assert "container" not in caps.placement_modes
+    assert caps.allowed_name_characters == (
+        "letters, digits, spaces, hyphens, underscores"
+    )
 
 
 def test_authenticate_requests_one_key() -> None:
@@ -70,7 +74,6 @@ def test_authenticate_requests_one_key() -> None:
     wire.assert_finished()
     assert result.succeeded is True
     assert result.verified is True
-    assert result.credential_kind == "user_password"
     assert FAKE_PASSWORD not in json.dumps(result.to_dict())
     assert "FAKE-SESSION-KEY" not in json.dumps(result.to_dict())
 
@@ -102,15 +105,14 @@ def test_refresh_session_with_api_key_is_auth_failed_without_a_request() -> None
     assert result.retryable is False
 
 
-def test_health_check_is_two_read_only_requests() -> None:
+def test_health_check_is_three_read_only_requests() -> None:
     """A.4.3: model, serial and version come back; nothing is written."""
     wire = ReplayWire("health_check.json")
     result = adapter_with(wire).health_check(make_context())
     wire.assert_finished()
     assert result.succeeded is True
     assert (result.model, result.serial) == ("PA-VM", "000000000000001")
-    assert result.software_version == "11.1.4"
-    assert result.software_supported is True
+    assert result.software_version == "11.1.15"
     assert writes_of(wire) == []
 
 
@@ -295,7 +297,7 @@ def test_expired_key_with_api_key_is_auth_failed_without_renewal() -> None:
 def test_renewed_key_is_used_for_the_repeated_request() -> None:
     """A.4.2: after the renewal the request is repeated with the new key."""
     wire = ReplayWire("auth_renewed_key.json", api_key=None)
-    result = adapter_with(wire).verify_status(password_context(), RULE)
+    result = adapter_with(wire).verify_status(password_context(), block_payload())
     wire.assert_finished()
     assert result.succeeded is True
     assert result.state == "enforced"
@@ -329,7 +331,7 @@ def test_remove_block_rule_already_absent_is_success_without_a_write() -> None:
 def test_verify_status_enforced() -> None:
     """A.4.6: a rule in the running configuration is `enforced`."""
     wire = ReplayWire("verify_status_enforced.json")
-    result = adapter_with(wire).verify_status(make_context(), RULE)
+    result = adapter_with(wire).verify_status(make_context(), block_payload())
     wire.assert_finished()
     assert result.state == "enforced"
     assert result.rule_id == RULE
@@ -343,7 +345,7 @@ def test_verify_status_enforced() -> None:
 def test_verify_status_absent() -> None:
     """A.4.6, P6: a rule in neither configuration is `absent`."""
     wire = ReplayWire("verify_status_absent.json")
-    result = adapter_with(wire).verify_status(make_context(), RULE)
+    result = adapter_with(wire).verify_status(make_context(), block_payload())
     wire.assert_finished()
     assert result.succeeded is True
     assert result.state == "absent"
@@ -352,7 +354,7 @@ def test_verify_status_absent() -> None:
 def test_verify_status_staged() -> None:
     """A.4.6: a rule in the candidate configuration only is `staged`."""
     wire = ReplayWire("verify_status_staged.json")
-    result = adapter_with(wire).verify_status(make_context(), RULE)
+    result = adapter_with(wire).verify_status(make_context(), block_payload())
     wire.assert_finished()
     assert result.state == "staged"
     assert writes_of(wire) == []
@@ -361,8 +363,10 @@ def test_verify_status_staged() -> None:
 def test_list_managed_rules_returns_only_managed_rules() -> None:
     """A.4.8, P6: every rule with the prefix and no other."""
     wire = ReplayWire("list_managed_rules.json")
-    rules = adapter_with(wire).list_managed_rules(make_context())
+    listed = adapter_with(wire).list_managed_rules(make_context())
     wire.assert_finished()
+    assert listed.succeeded is True
+    rules = listed.rules
     assert [rule.name for rule in rules] == [RULE, "EP-10-0-1-11-t1-b2c3d4e5"]
     first = rules[0]
     assert first.rule_id == RULE
@@ -375,11 +379,11 @@ def test_list_managed_rules_returns_only_managed_rules() -> None:
 def test_list_managed_rules_partial_list_is_an_error() -> None:
     """A.4.8: a list that does not add up is an error, never a short answer."""
     wire = ReplayWire("list_managed_rules_partial.json")
-    with pytest.raises(IncompleteListError) as caught:
-        adapter_with(wire).list_managed_rules(make_context())
+    listed = adapter_with(wire).list_managed_rules(make_context())
     wire.assert_finished()
-    assert caught.value.result.error_class == "VENDOR_ERROR"
-    assert caught.value.result.succeeded is False
+    assert listed.error_class == "VENDOR_ERROR"
+    assert listed.succeeded is False
+    assert listed.rules == []
 
 
 def test_apply_provider_block_places_the_pass_rule_ahead_of_the_deny_rule() -> None:
@@ -424,7 +428,9 @@ def test_provider_block_changes_the_pass_rule_in_place() -> None:
 def test_remove_provider_block_deletes_both_rules_and_their_objects() -> None:
     """A.4.7: pass rule, deny rule, then the objects nothing else uses."""
     wire = ReplayWire("remove_provider_block.json")
-    result = adapter_with(wire).remove_provider_block(make_context(), PROVIDER_ID)
+    result = adapter_with(wire).remove_provider_block(
+        make_context(), "EP-provider-a-deny", "EP-provider-a-pass"
+    )
     wire.assert_finished()
     assert result.succeeded is True
     assert result.state == "absent"
@@ -433,6 +439,7 @@ def test_remove_provider_block_deletes_both_rules_and_their_objects() -> None:
         "EP-provider-a-pass",
         "EP-provider-a-deny",
         "EP-src-10-0-1-20",
+        "EP-src-10-0-1-21",
         DST_OBJECT,
         SVC_OBJECT,
     ]
@@ -458,20 +465,47 @@ def test_activate_with_nothing_staged_is_success() -> None:
     assert result.activation_id is None
 
 
+class SwitchWire:
+    """A wire whose recording can be replaced between two calls."""
+
+    def __init__(self, inner: Any) -> None:
+        """Start with the given recording."""
+        self.inner = inner
+
+    def send(
+        self,
+        url: str,
+        method: str,
+        headers: Dict[str, str],
+        body: Optional[bytes],
+        timeout: float,
+    ) -> Any:
+        """Pass the request to the current recording."""
+        return self.inner.send(url, method, headers, body, timeout)
+
+
 def test_close_sends_nothing_and_drops_the_held_key() -> None:
-    """A.4.10: no request, safe twice; the next call signs in again."""
-    wire = ReplayWire("authenticate.json", api_key=None)
+    """A.4.10: no request, safe twice; the next call signs in again.
+
+    Conformance finding 18: the pilot test passed with a `close()` that did
+    nothing. After `close`, the adapter is given the sign-in recording, so
+    the next call must begin with a keygen request; a key still held would
+    send the health check's REST list first, which the recording refuses.
+    """
+    first = ReplayWire("authenticate.json", api_key=None)
+    wire = SwitchWire(first)
     adapter = adapter_with(wire)
-    adapter.authenticate(password_context())
+    assert adapter.authenticate(password_context()).succeeded is True
+    first.assert_finished()
     adapter.close(password_context())
     adapter.close(password_context())
-    wire.assert_finished()
+    assert len(first.sent) == 1
     again = ReplayWire("authenticate.json", api_key=None)
-    second = adapter_with(again)
-    second.close(password_context())
-    again_result = second.authenticate(password_context())
-    assert again_result.succeeded is True
-    # The first adapter holds no key any more: its next call must sign in,
-    # which the exhausted recording refuses.
-    with pytest.raises(AssertionError):
-        adapter.verify_status(password_context(), RULE)
+    wire.inner = again
+    # R2-S-F10: the refusal of the recording is VENDOR_ERROR and recorded.
+    refused = adapter.health_check(password_context())
+    assert refused.error_class == "VENDOR_ERROR"
+    assert support.take_refusals() == ["request 2: not in the recording"]
+    method, url, _, _ = again.sent[0]
+    assert (method, url.split("?")[0]) == ("POST", support.BASE_URL + "/api/")
+    assert again.position == 1

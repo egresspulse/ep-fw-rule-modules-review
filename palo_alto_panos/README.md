@@ -1,8 +1,8 @@
 # palo_alto_panos: rule module for PAN-OS firewalls
 
-One Python package that turns a block decision into one drop rule on one Palo Alto Networks firewall, proves the rule is in force, and removes it on request. It implements Part A (common contract) and Part 1 (Palo Alto Networks) of the statement of work "Firewall Rule Integration Modules".
+One Python package that turns a block decision into one drop rule on one Palo Alto Networks firewall, proves the rule is in force, and removes it on request. It implements Part A (common contract) and Part 1 (Palo Alto Networks) of the statement of work "Firewall Rule Integration Modules", version 2, with the 16 decisions the Client took on 2026-10-11 and the owner decisions D1 to D4.
 
-**Status: built without a firewall.** No request of this module has ever reached a PAN-OS device. Every vendor fact that the vendor's published examples do not show is an assumption, held in `src/palo_alto_panos/assumptions.py` and listed in `docs/verification-report.md`. The recorded exchanges under `tests/recordings/synthetic/` were written by hand. The integration tests exist and have never been run.
+**Status: built and tested without a firewall; ready for the lab.** No request of this module has reached a PAN-OS device. What the lab firewall showed on 2026-10-09 (device facts) is built in and marked VERIFIED in `src/palo_alto_panos/assumptions.py`; everything else there is NOT VERIFIED and listed in `docs/verification-report.md`. The acceptance suite in `tests/acceptance/` is ready to run against PAN-OS 11.1 with one command (below); until it has run, the acceptance criteria are unproven on a device.
 
 Runtime imports: the Python standard library only. Python 3.14.
 
@@ -10,125 +10,165 @@ Runtime imports: the Python standard library only. Python 3.14.
 
 | Path | Content |
 |---|---|
-| `src/palo_alto_panos/contract.py` | Types of Part A: `Context`, `Capabilities`, `RuleResult`, `ManagedRule`, error classes, the `FirewallAdapter` protocol |
+| `src/palo_alto_panos/contract.py` | Types of Part A: `Context`, the result types of A.4.11 and A.7, the `FirewallAdapter` protocol |
 | `src/palo_alto_panos/adapter.py` | `PaloAltoPanosAdapter`: every method of A.4, the order of requests, undo |
-| `src/palo_alto_panos/translate.py` | Pure functions: validation, request bodies, reading of REST answers |
+| `src/palo_alto_panos/translate.py` | Pure functions: validation, request bodies, rule comparison and position check |
 | `src/palo_alto_panos/classify.py` | Pure functions: vendor answer to error class (section 1.5) |
-| `src/palo_alto_panos/transport.py` | `urllib` transport: pinned CA bundle, no redirects, no proxies, deadline, retries |
-| `src/palo_alto_panos/xmlapi.py` | Key, commit, job and read requests of the XML API; guarded XML parsing |
-| `src/palo_alto_panos/assumptions.py` | Every value that rests on an unverified vendor fact |
+| `src/palo_alto_panos/transport.py` | `urllib` transport: TLS 1.3 only, pinned CA bundle, no redirects, no proxies, a hard deadline on the socket, retries |
+| `src/palo_alto_panos/xmlapi.py` | Key, commit, job and read requests of the XML API; guarded XML parsing (UTF-8 only) |
+| `src/palo_alto_panos/assumptions.py` | Every value that rests on a vendor fact the vendor does not settle, item by item V1.1 to V1.21 |
+| `src/palo_alto_panos/limits.py` | The ceilings of OD-SIZE |
 | `src/palo_alto_panos/redact.py` | The one redaction function |
-| `tests/unit`, `tests/replay`, `tests/integration` | The three test levels (below) |
-| `docs/` | Admin role, verification report, findings about the statement of work, timing log |
+| `tests/unit`, `tests/replay`, `tests/acceptance` | The test levels (below) |
+| `docs/integration-notes.md` | The contract for the Client's platform: results, states, the retry record, notification hooks |
+| `docs/admin-role.md`, `docs/verification-report.md`, `docs/sow-findings.md` | Role, verification items, builder notes |
 
 ## Use
 
 ```python
 from palo_alto_panos import Context, PaloAltoPanosAdapter
 
-adapter = PaloAltoPanosAdapter()
+adapter = PaloAltoPanosAdapter(deadline_seconds=30.0)
 ctx = Context.from_mapping(context_json)        # the object of A.5
 result = adapter.apply_block_rule(ctx, payload)  # the object of A.6
 print(result.to_dict())                          # the object of A.7
 ```
 
-`Context.from_mapping` raises `ContextError` when a required field is missing (the one exception A.7 allows). Everything else comes back as a result: a transient fault is `succeeded: false` with `retryable: true`, never an exception. The single exception to that is `list_managed_rules`, whose return type has no room for an error: it raises `IncompleteListError`, which carries the same classified result.
+`Context.from_mapping` raises `ContextError` when a required field is missing, the one exception A.7 allows. Everything else comes back as a result object, `list_managed_rules` included (`ListResult`). One adapter object serves one call at a time; it starts no thread and writes nothing to disk. See `docs/integration-notes.md` for what the platform does with each result.
 
-One adapter object serves one caller at a time. It sends one request at a time, starts no thread and writes nothing to disk.
+## Configuration
 
-## Configuration keys
+### Constructor arguments
 
-Connection context (A.5):
+| Argument | Default | Meaning |
+|---|---|---|
+| `wire_factory` | `UrllibWire` | Builds the transport from the CA bundle and the resolved address; tests pass a fake |
+| `deadline_seconds` | `30.0` | Hard bound on every call, from entry to return (OD-DEADLINE) |
+| `undo_share` | `0.2` | Share of the deadline every writing call keeps for its undo steps (OD-UNDO-BUDGET) |
+| `retry_after_seconds` | `900` | Returned when the fate of a commit is unknown (OD-COMMIT-UNKNOWN) |
+| `remove_commit_attempts` | `3` | Attempts of a removal commit refused by a lock or a failed job (OD-REMOVE-UNDO) |
+| `remove_commit_first_delay` | `2.0` | First wait between those attempts, seconds |
+| `remove_commit_factor` | `2.0` | Growth of each further wait |
+| `address_allow_list` | `()` | CIDR networks the address of `mgmt_url` must fall in; empty allows all but loopback, link-local, unspecified and multicast (OD-ADDR) |
+| `resolver` | system resolver | `(host, port, seconds_left) -> [IP, ...]`; pass one with a hard timeout to bound name lookups exactly |
+| `clock`, `sleep`, `jitter` | system | For tests |
+
+### Context keys (A.5)
 
 | Key | Required | Rule |
 |---|---|---|
 | `vendor` | yes | `palo_alto_panos` |
-| `mgmt_url` | yes | `https://host[:port]` and nothing more: no path, query, fragment or credentials |
-| `credentials` | yes | `{"kind": "api_key", "api_key": ...}` or `{"kind": "user_password", "username": ..., "password": ...}`. `token` is refused on this vendor. |
-| `ca_pem` | yes | PEM bundle. The server certificate is verified against this bundle only; the system trust store is not loaded. |
-| `managed_prefix` | no, `EP-` | Every name the module touches must begin with it |
-| `deadline_seconds` | no, `25` | Budget of one call, positive number |
-| `placement` | no, `{"mode": "top"}` | `top`, or `before` with `anchor` (an existing rule name). `container` is refused. |
-| `request_id` | no | Addition to A.5: correlation id for the methods that take no payload. Generated per call when absent. |
+| `mgmt_url` | yes | `https://host[:port]` and nothing more. The host is resolved once per call; a refused address is `VALIDATION` before any connection; a host name that cannot be encoded is `VALIDATION` |
+| `credentials` | yes | `{"kind": "api_key", "api_key": ...}` or `{"kind": "user_password", "username": ..., "password": ...}`. `token` is `VALIDATION`. A key with a line break is `VALIDATION` |
+| `ca_pem` | yes | PEM bundle; the server certificate is verified against it only, and against the host name |
+| `managed_prefix` | no, `EP-` | Every name the module touches begins with it; at most 32 characters |
+| `placement` | no, `{"mode": "top"}` | `top`, or `before` with `anchor` (an existing rule name) |
+| `request_id` | no | Request id for the methods without a payload; generated when absent |
+| anything else | | `VALIDATION`, `deadline_seconds` included (it is a constructor argument now) |
 
-`vendor_options` (an unknown key is `VALIDATION`):
+### `vendor_options`
 
 | Key | Default | Meaning |
 |---|---|---|
-| `rest_version` | none, required | Version segment of the REST path, as listed by the firewall's `/restapi-doc`, in the form `v<major>.<minor>` |
+| `rest_version` | required | REST version segment, for example `v11.1` (V1.1) |
 | `vsys` | `vsys1` | Virtual system of the objects and rules |
-| `from_zones` | `["any"]` | Source zones of the rule |
-| `to_zones` | `["any"]` | Destination zones of the rule |
-| `log_setting` | none | Name of an existing log forwarding profile |
-| `commit_admin` | the `username` of `user_password` credentials | Administrator named in the partial commit. **Required with an API key** for every method that commits, because the module cannot learn the owner of a key from the firewall. |
-| `tls_min_version` | `1.3` | Addition to the statement of work. `1.3` or `1.2`. With `1.2` only ECDHE suites with AES-GCM or ChaCha20-Poly1305 are offered. See finding F25. |
+| `from_zones`, `to_zones` | `["any"]` | Zones of the rule |
+| `log_setting` | none | An existing log forwarding profile |
+| `commit_admin` | the `username` with `user_password` | Administrator named in the partial commit. Required with `api_key`; with `user_password` it must equal `username`. With an API key the module proves once per process that the key belongs to it (V1.21) before its first commit, and commits nothing when the proof fails |
+| anything else | | `VALIDATION`, `tls_min_version` included (OD-TLS) |
 
 ## Request sequence of each method
 
-REST paths are `/restapi/<rest_version>/...` with `location=vsys&vsys=<vsys>`; XML API requests are `POST /api/`. The API key travels in the header `X-PAN-KEY`, never in a URL. With `user_password` credentials the first request of the first call is the key request (`POST /api/?type=keygen`, user and password in the form body); the key is then held in memory.
+REST paths are `/restapi/<rest_version>/...` with `location=vsys&vsys=<vsys>`. XML API requests are `POST /api/` with `type` and `cmd` in the query string (`XML_API_FIELDS_IN_QUERY`, NOT VERIFIED). The API key travels only in the header `X-PAN-KEY`. With `user_password` the first request of a call that holds no key is the key request (`type=keygen`, user and password in the form body). "Read in force" below is the operational command `show config running` with the xpath of the rule (decision D1); when it answers "No such node" the rulebase node is read too, and the rule is absent only when that read succeeds and does not list it (proof of absence, section 1.3). "Node read" is that read of the rulebase node; it also gives the order of the rules in force.
 
 | Method | Requests, in order |
 |---|---|
 | `capabilities` | none |
-| `authenticate` | `user_password`: the key request. `api_key`: none; the result says `verified: false`. |
-| `refresh_session` | `user_password`: the key request. `api_key`: none; `AUTH_FAILED`. |
-| `health_check` | `GET Policies/SecurityRules` with a page of one (assumed parameter); `POST /api/?type=op` system information (V1.11) |
-| `apply_block_rule` | 1. `GET` rule by name. 2. `GET` source address, destination address, service object. 3. Rule present: compare; different content is `CONFLICT`; same content reads the running configuration and ends with `already_present: true`. 4. `placement.mode = before`: `GET` anchor rule; absent is `NOT_FOUND`. 5. `POST` each missing object. 6. `POST` rule. 7. `POST Policies/SecurityRules:move` (`where=top`, or `where=before&dst=<anchor>`). 8. `activate: true`: partial commit, then job status until finished. 9. Read the rule from the running configuration (V1.4). |
-| `remove_block_rule` | 1. `GET` rule; when absent, read the running configuration; absent in both is success with no write. 2. `GET` all rules. 3. `DELETE` rule. 4. `DELETE` each managed address and service object of the rule that no other rule uses. 5. Partial commit, job status. 6. Read the running configuration to confirm absence. |
-| `verify_status` | 1. Read the rule from the running configuration: present is `enforced`. 2. Else `GET` rule (candidate): absent is `absent`. 3. Else job list (assumed): a running commit job of the module's administrator is `activating`, otherwise `staged`. |
-| `list_managed_rules` | `GET` all rules; continued with assumed paging parameters only when the answer states more entries than it holds |
-| `apply_provider_block` | 1. `GET` deny rule, `GET` pass rule. 2. `GET` destination, service and each exempt source object. 3. `POST` missing objects. 4. Deny rule absent: `POST` it and move it to the placement. 5. Pass rule absent and exempt list not empty: `POST` it and move it `before` the deny rule. Pass rule present with other sources: one `PUT`. Exempt list empty and pass rule present: `DELETE` it. 6. Objects of removed exempt sources that no rule uses: `GET` rules, `GET` object, `DELETE` object. 7. Commit, job status, read both rules from the running configuration. |
-| `remove_provider_block` | As `remove_block_rule`, for the pass rule and the deny rule together, one commit |
-| `activate` | Partial commit, job status. "There are no changes to commit." is success. |
-| `close` | none; the keys held for this firewall are forgotten |
+| `authenticate` | `user_password`: the key request (`verified: true` on success). `api_key`: none, `verified: false` |
+| `refresh_session` | `user_password`: the key request. `api_key`: none, `AUTH_FAILED` |
+| `health_check` | REST list of security rules; system information (`show system info`); node read. Nothing written |
+| `apply_block_rule` | 1. With `activate` and an API key, once per process: the V1.21 proof read. 2. `GET` the rule by name; `GET` the source, destination and service objects. 3. Rule present: every match field is compared (D3), a difference is `CONFLICT` with `observed`. Then: read in force and each object in force; in force with the planned object values and in place (node read) is `enforced`, `already_present`. Otherwise the staged position is checked (REST list) and, with `activate` true, the commit and read-back of steps 7 and 8 run in this call (D4). 4. `placement before`: `GET` the anchor (`NOT_FOUND`). 5. `POST` each missing object, `POST` the rule. 6. `POST ...SecurityRules:move` (`where=top` or `before`), then the REST list to check the staged position. 7. `activate` false: `staged`. Else the partial commit, then `show jobs id` every 2 seconds. 8. Read in force, each object in force (value), and node read (content and position) |
+| `verify_status` | Read in force. Found: compare (D3), read each object of the rule in force and compare its value (C1), node read (position): `enforced` or `CONFLICT`. Not in force: `GET` the rule (candidate); absent: `absent`; found: compare, `GET` each object (value), REST list (position), job list: `staged` or `activating` |
+| `remove_block_rule` | 1. V1.21 proof read (API key, once). 2. `GET` the rule; when absent there, read in force; absent in both: `absent`, no write. 3. REST list (to find objects other rules use and the rule's successor). 4. `DELETE` the rule; `GET` and `DELETE` each managed object no other rule uses. 5. Partial commit and job; a commit refused by a lock or a failed job is repeated with backoff, then the deletions are restored. 6. Read in force (proof of absence) |
+| `list_managed_rules` | One REST list; complete only when its entries number `@total-count` |
+| `apply_provider_block` | As `apply_block_rule` for the deny rule and the pass rule; the pass rule must sit directly ahead of the deny rule (A.4.7). A changed exempt list is one `PUT` of the pass rule; addresses no longer used are deleted |
+| `remove_provider_block` | As `remove_block_rule`, for both rules, one commit |
+| `activate` | V1.21 proof read (API key, once); REST list; partial commit and job; REST list and node read, and every managed rule is checked in force (OD-ACTIVATE) |
+| `close` | none; keys held for that firewall are forgotten |
 
-The commit is always `type=commit&action=partial&cmd=<commit><partial><admin><member>NAME</member></admin></partial></commit>`. The module contains no function that builds a full or a forced commit, and none that sets, removes or reads a lock.
+The commit is always `type=commit&action=partial&cmd=<commit><partial><admin><member>NAME</member></admin></partial></commit>`. The module contains no function that builds a full or forced commit, and none that sets, removes or reads a lock.
 
-`rule_id` of a block rule is the rule name. `rule_id` of a provider block is a small JSON text naming both rules (`{"deny_rule":"...","pass_rule":"..."}`), because `remove_provider_block` receives nothing else.
+`rule_id` of a block rule is its name; of a provider block, the deny rule's name (OD-PROVIDER-ID).
 
 ## Failure handling
 
-- Every write registers its undo. A call that fails before a commit was accepted runs the undo steps in reverse order: created rules and objects are deleted, a changed pass rule is put back as it was read.
-- Nothing is undone once a commit may have been accepted (a job id was returned, or the commit request got no answer). The result then lists what is staged in `created_objects`, and `verify_status` completes the picture.
-- A commit job that finishes with a failure is `ACTIVATION_FAILED` and the staged changes of the call are undone.
-- A job still running when the budget ends is `state: activating`, `error_class: TIMEOUT`, `retryable: true`, `activation_id` set.
-- A removal cannot be undone. A removal that fails after the rule was deleted from the candidate configuration is finished by calling it again.
-- Undo steps that fail are named in `error_detail` ("not undone: ...") and in `created_objects`.
+- Every write registers its undo first. A call that fails before a commit was accepted undoes in reverse order: created rules and objects are deleted, a changed pass rule is put back, a deleted rule is re-created at its former position and deleted objects are re-created.
+- A commit whose fate is unknown (sent, no readable answer) is not repeated and nothing is undone: `retryable: true`, the staged names in `created_objects` and `error_detail`, `retry_after_seconds` set (OD-COMMIT-UNKNOWN).
+- A commit job still running at the deadline is `state: activating`, `TIMEOUT`, `retryable: true`, `activation_id` set.
+- A commit that succeeded and whose read-back did not complete is `state: in_force_unproven`, `retryable: true`, nothing undone (D2).
+- A commit job that failed is `ACTIVATION_FAILED` and the call's staged changes are undone; `activate()` leaves the batch staged and names it (OD-BATCH).
+- What the undo cannot finish within the deadline is named in `error_detail` and `created_objects` (OD-UNDO-BUDGET).
 
 ## Limits
 
-- **Unverified vendor facts.** See `docs/verification-report.md`. A wrong assumption shows as a failing call in the lab, not as silent success: the module reports `enforced` only after reading the rule back from the running configuration.
-- **Deadline.** Each attempt gets the remaining budget as its socket timeout and the body read is bounded in total. A socket timeout bounds each blocking operation, not their sum, so connect plus handshake plus headers of one request can together exceed the remaining budget by a small factor. Calls that write hold back a quarter of the budget (at most 5 seconds) for undo steps.
-- **Retries.** At most three attempts per request, backoff 1, 2, 4, 8 seconds with full jitter, `Retry-After` honoured. The commit is repeated only when its first copy provably never left (connection refused, name not resolved) or was refused for rate.
-- **TLS.** TLS 1.3 by default; whether the management interface of every supported release negotiates it is not confirmed (`tls_min_version`). Certificates must pass the strict X.509 checks of the Python default context. A firewall addressed by IP needs that IP in the certificate's subject alternative names. The module cannot select a hybrid post-quantum key exchange group; the TLS library's default group list applies.
-- **Connections.** One new connection per request.
-- **Answer size.** A REST answer is read up to 64 MiB and an XML answer is parsed up to 8 MiB. A larger answer is cut or refused and the call ends with `VENDOR_ERROR`.
-- **Addresses.** The module applies no policy to the address `mgmt_url` resolves to (private addresses are normal for a management interface) and does not pin the resolved address between requests. The caller decides which URLs it hands to the module.
-- **Names.** Letters, digits, spaces, hyphens, underscores; 63 characters. A dot is refused (V1.10).
-- **Lists.** `list_managed_rules` reads the candidate configuration, which is what the REST API serves: it includes staged rules and excludes rules whose deletion is staged.
-- **Tags** of the payload are validated and not written (section 1.4).
+- **Deadline.** One deadline per call, enforced on the socket before every connect, handshake and read; a slow answer cannot hold a call past it. A name lookup in progress is bounded only by the system resolver (see `transport.resolve`); an IP literal or a `resolver` argument avoids that.
+- **Retries.** At most 3 attempts per request, backoff with full jitter (1, 2, then up to 8 seconds), `Retry-After` honoured, all within the deadline. A request is repeated only when its first copy provably never left, when the firewall asked to slow down (429), or (except the commit) after a 5xx or an unanswered request.
+- **TLS.** TLS 1.3 only; no option lowers it. Verified for the management interface of 11.1.15 with a TLS 1.3 profile (V1.20).
+- **Sizes (OD-SIZE).** An answer over 4 MiB or a list over 10,000 entries is `VENDOR_ERROR`; every string returned from a firewall answer is redacted, then cut to 1,024 characters.
+- **XML.** UTF-8 only; an answer with a NUL byte, not starting with `<`, or with a DOCTYPE or ENTITY declaration is refused before parsing.
+- **Names.** Letters, digits, spaces, hyphens, underscores; 63 characters (V1.10).
+- **Lists.** `list_managed_rules` reads the candidate configuration (the REST API's view).
+- **Tags** of the payload are validated and not written (section 1.4); `ttl_seconds` goes into the rule description.
+- **No Panorama-pushed rules.** The target firewall must not receive security rules pushed from Panorama. The module reads the firewall's own rulebase only; pushed pre-rules are not read, so an allow pre-rule above the block would not be reported as a conflict (conformance C7).
 - **Out of scope:** everything section 1.7 lists, Panorama first.
 
 ## Tests
 
-Run from this folder with the virtual environment active.
+From this folder: `python3 -m venv ../venv && . ../venv/bin/activate && pip install -r requirements-dev.txt` (Python 3.14; the pinned test and lint tools of A.3), then:
 
 | Level | Command | Needs |
 |---|---|---|
-| Unit and replay | `python -m pytest -W error -q` | nothing; `tests/unit/test_wire_loopback.py` needs an `openssl` command and is skipped without one |
-| Coverage | `python -m pytest -W error --cov=src/palo_alto_panos --cov-branch --cov-report=term-missing -q` | nothing |
-| Integration | `python -m pytest -m integration tests/integration` | a lab firewall and the `PANOS_LAB_*` variables described in `tests/integration/lab.py`; skipped otherwise |
+| Unit and replay (default run) | `pytest -W error -q` | `openssl` for the loopback TLS tests (they fail, never skip, without it) |
+| Coverage | `pytest -W error -q --cov --cov-branch --cov-report=term-missing` | nothing more |
+| Lab acceptance | see below | a PAN-OS 11.1 firewall and two API keys |
 
-- **Unit tests** cover translation, classification (every row of the tables of section 1.5 and A.7), name and comment limits, redaction with each credential kind, the retry and deadline arithmetic, and the adapter's rules with a scripted wire. `test_wire_loopback.py` runs the real `urllib` wire against a TLS server on 127.0.0.1 whose certificate is made at test start and deleted at test end.
-- **Replay tests** drive each method against a file of `tests/recordings/synthetic/` and fail on the first request that differs in method, path, query, key header or body.
-- **Integration tests** are one per acceptance criterion P1 to P13. They save recorded exchanges under `tests/recordings/lab/`.
+The default run deselects the `lab` marker (and the retired `integration` marker); it has no skipped test.
 
-### Recorded exchanges
+- **Unit tests** cover translation, classification, validation, redaction in every A.8 form, the deadline against slow local TLS servers, the address policy, and every method against `FakeFirewall` (`tests/fakefw.py`, a stateful model of a PAN-OS firewall with a narrow role, locks, jobs and a second administrator). `tests/unit/test_scenarios_offline.py` runs every acceptance scenario against that model.
+- **Replay tests** drive each method against `tests/recordings/synthetic/`, generated from the model by `python tests/synthetic.py` and marked `SYNTHETIC`; a unit test checks they are current.
 
-`tests/recordings/synthetic/*.json`: `header.marker` is `SYNTHETIC`, `header.depends_on` lists the verification items the file rests on, and `exchanges` is the ordered list of requests and answers. Secrets are replaced by `***REDACTED***`. These files were written by hand from the vendor's published examples and from `assumptions.py`; they prove that the module sends what its author intended, not that PAN-OS accepts it.
+### Lab acceptance suite
 
-When a lab confirms or corrects an assumption: change `assumptions.py`, replace the affected synthetic recordings with recorded ones, and run the tests. No other source file should need a change; `tests/unit/test_assumptions.py` fails when an assumed value is written into another module.
+The one command, from this folder:
+
+```
+PANOS_LAB_URL=https://<address> PANOS_LAB_CA_FILE=<lab CA PEM> PANOS_LAB_KEY_FILE=<file with the narrow key> PANOS_LAB_WIDE_KEY_FILE=<file with the wide key> pytest -m lab -W error -p no:cacheprovider tests/acceptance
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PANOS_LAB_URL` | required | https URL of the management interface |
+| `PANOS_LAB_CA_FILE` | required | PEM of the CA that signed its certificate |
+| `PANOS_LAB_KEY_FILE` | required | File with the API key of the narrow role (`ep-fw-api`) |
+| `PANOS_LAB_WIDE_KEY_FILE` | required | File with the API key of the wide role (`ep-fw-api-wide`), the "second administrator" |
+| `PANOS_LAB_ADMIN` | `ep-firewall-svc` | Account of the narrow key |
+| `PANOS_LAB_WIDE_ADMIN` | `ep-firewall-svc-wide` | Account of the wide key |
+| `PANOS_LAB_REST_VERSION` | `v11.1` | |
+| `PANOS_LAB_VSYS` | `vsys1` | |
+| `PANOS_LAB_FROM_ZONE`, `PANOS_LAB_TO_ZONE` | `trust`, `untrust` | Zones of the test traffic (P10, scenario 3) |
+| `PANOS_LAB_ANCHOR` | `lab-allow-outbound` | The lab's allow rule |
+| `PANOS_LAB_SOURCES` | `192.0.2.10,192.0.2.11,192.0.2.12` | Three test sources |
+| `PANOS_LAB_DESTINATION` | `198.51.100.10` | Test destination address |
+| `PANOS_LAB_FQDN` | `blocked.acceptance.example` | Test FQDN destination |
+| `PANOS_LAB_DEADLINE_SECONDS` | `120` | Deadline of the adapter under test |
+| `PANOS_LAB_JOB_SECONDS` | `600` | Longest wait for a commit of the suite itself |
+| `PANOS_LAB_REFUSING_URL` | `https://<host>:1` | A URL whose port refuses connections (P12) |
+| `PANOS_LAB_RECORD_DIR` | `tests/recordings/lab` | Recordings go to `<run id>/` inside |
+
+A missing required variable fails every lab test with the list of what is missing; nothing is skipped. Around the whole session the suite exports the running configuration before the first test and after the clean-up, compares the parts outside the run, writes `export-before.sanitized.xml`, `export-after.sanitized.xml` and `export-outside-run.diff` (every hash, key and password value replaced by REMOVED) into the run's folder, and searches every recorded file and log line for both keys in every A.8 spelling.
+
+**Out of reach of this suite**, for want of inputs the lab does not give it: P1's traffic proof (no workload: P10 and scenario 1 use the firewall's `test security-policy-match` instead), and of P11 the renewal of an expired key (no password), the role minus one privilege (no third account) and `close()` against a device (it sends nothing; the replay tests cover it). **No person may use the wide account during a run:** the suite commits that account's pending changes (`second_commit`), so a person's work under it would be committed too. Keys are read only from the files, never printed, logged or put in a URL. Every object the suite makes is named `EP-ACCEPT-<run id>-...` and the context's `managed_prefix` is that run prefix; the session clean-up deletes everything with that prefix from the candidate and the running configuration and commits as the module's account, even after a failure, and touches nothing else. The scenarios: health check; add a block; the same request again; a moved, a narrowed, a re-addressed, a one-application and a disabled copy (CONFLICT); remove; staged then activate (D4); list; config lock and commit lock (LOCKED); FQDN destination; missing zone (V1.13); P4, P5 (a shared object; an object of a rule outside the managed prefix; a missing vsys), P6, P7, P8 (another administrator's uncommitted change stays uncommitted), P9 (fault on every attempt), P10 (policy match of three sources), P11, P12 (every A.8 spelling of both keys in log lines, results and recordings), P13 (whole-configuration comparison outside the prefix), P14 (read-back refused); and the V1.21 probe.
 
 ## Building the lab
 
-Not done in this delivery. Section 1.7 of the statement of work names what is needed: a VM-Series firewall (PAN-OS 11.1 and the newest 12.x), one test workload behind it, the module's administrator with the role of `docs/admin-role.md`, and a second administrator for P8.
+The lab of 2026-10-09 (VM-Series, PAN-OS 11.1.15) holds what the suite needs: the narrow role and account, the wide role and account, the zones `trust` and `untrust`, the rule `lab-allow-outbound`, a TLS 1.3 SSL/TLS service profile and a certificate signed by the lab CA. See `docs/admin-role.md` and `device-facts/palo-alto-lab-2026-10-09/`. Section 1.7 of the statement of work also asks for the newest 12.x.

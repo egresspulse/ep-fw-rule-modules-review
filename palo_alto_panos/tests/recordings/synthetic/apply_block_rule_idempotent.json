@@ -8,9 +8,32 @@
       "V1.4"
     ],
     "scenario": "the same apply_block_rule again: reads only",
-    "origin": "Written by hand from the vendor's published examples and from the assumptions of the module. No firewall sent or received any part of this file. Secrets are replaced by the fixed marker."
+    "origin": "Recorded from tests/fakefw.py, a model of a PAN-OS firewall built from the vendor's published examples, the device facts of 2026-10-09 and the assumptions of the module. No firewall sent or received any part of this file. Secrets are replaced by the fixed marker. Written by tests/synthetic.py; do not edit by hand."
   },
   "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/",
+        "query": [
+          [
+            "type",
+            "op"
+          ],
+          [
+            "cmd",
+            "<show><admins></admins></show>"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "text": "<response status='success'><result><admins><entry><admin>ep-firewall-svc</admin><type>XML API</type></entry></admins></result></response>"
+      }
+    },
     {
       "request": {
         "method": "GET",
@@ -43,8 +66,6 @@
             "@total-count": "1",
             "entry": [
               {
-                "@location": "vsys",
-                "@vsys": "vsys1",
                 "@name": "EP-10-0-1-10-t1-a1b2c3d4",
                 "from": {
                   "member": [
@@ -137,11 +158,8 @@
             "@total-count": "1",
             "entry": [
               {
-                "@location": "vsys",
-                "@vsys": "vsys1",
                 "@name": "EP-src-10-0-1-10",
-                "ip-netmask": "10.0.1.10/32",
-                "description": "EP managed"
+                "ip-netmask": "10.0.1.10/32"
               }
             ]
           }
@@ -180,11 +198,8 @@
             "@total-count": "1",
             "entry": [
               {
-                "@location": "vsys",
-                "@vsys": "vsys1",
                 "@name": "EP-dst-blocked-a-lab-example",
-                "fqdn": "blocked-a.lab.example",
-                "description": "EP managed"
+                "fqdn": "blocked-a.lab.example"
               }
             ]
           }
@@ -223,15 +238,12 @@
             "@total-count": "1",
             "entry": [
               {
-                "@location": "vsys",
-                "@vsys": "vsys1",
                 "@name": "EP-svc-tcp-443",
                 "protocol": {
                   "tcp": {
                     "port": "443"
                   }
-                },
-                "description": "EP managed"
+                }
               }
             ]
           }
@@ -245,15 +257,11 @@
         "query": [
           [
             "type",
-            "config"
+            "op"
           ],
           [
-            "action",
-            "show"
-          ],
-          [
-            "xpath",
-            "/config/devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules/entry[@name='EP-10-0-1-10-t1-a1b2c3d4']"
+            "cmd",
+            "<show><config><running><xpath>devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules/entry[@name='EP-10-0-1-10-t1-a1b2c3d4']</xpath></running></config></show>"
           ]
         ],
         "headers": {
@@ -262,7 +270,99 @@
       },
       "response": {
         "status": 200,
-        "text": "<response status=\"success\" code=\"19\"><result><entry name=\"EP-10-0-1-10-t1-a1b2c3d4\"><to><member>any</member></to><from><member>any</member></from><source><member>EP-src-10-0-1-10</member></source><destination><member>EP-dst-blocked-a-lab-example</member></destination><service><member>EP-svc-tcp-443</member></service><application><member>any</member></application><action>drop</action><log-end>yes</log-end><description>ticket=1234</description></entry></result></response>"
+        "text": "<response status=\"success\"><result total-count=\"1\" count=\"1\"><entry name=\"EP-10-0-1-10-t1-a1b2c3d4\"><from><member>any</member></from><to><member>any</member></to><source><member>EP-src-10-0-1-10</member></source><destination><member>EP-dst-blocked-a-lab-example</member></destination><source-user><member>any</member></source-user><category><member>any</member></category><application><member>any</member></application><service><member>EP-svc-tcp-443</member></service><source-hip><member>any</member></source-hip><destination-hip><member>any</member></destination-hip><action>drop</action><log-end>yes</log-end><description>ticket=1234</description></entry></result></response>"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/",
+        "query": [
+          [
+            "type",
+            "op"
+          ],
+          [
+            "cmd",
+            "<show><config><running><xpath>devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/address/entry[@name='EP-src-10-0-1-10']</xpath></running></config></show>"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "text": "<response status=\"success\"><result total-count=\"1\"><entry name=\"EP-src-10-0-1-10\"><ip-netmask>10.0.1.10/32</ip-netmask></entry></result></response>"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/",
+        "query": [
+          [
+            "type",
+            "op"
+          ],
+          [
+            "cmd",
+            "<show><config><running><xpath>devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/address/entry[@name='EP-dst-blocked-a-lab-example']</xpath></running></config></show>"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "text": "<response status=\"success\"><result total-count=\"1\"><entry name=\"EP-dst-blocked-a-lab-example\"><fqdn>blocked-a.lab.example</fqdn></entry></result></response>"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/",
+        "query": [
+          [
+            "type",
+            "op"
+          ],
+          [
+            "cmd",
+            "<show><config><running><xpath>devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/service/entry[@name='EP-svc-tcp-443']</xpath></running></config></show>"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "text": "<response status=\"success\"><result total-count=\"1\"><entry name=\"EP-svc-tcp-443\"><protocol><tcp><port>443</port></tcp></protocol></entry></result></response>"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/",
+        "query": [
+          [
+            "type",
+            "op"
+          ],
+          [
+            "cmd",
+            "<show><config><running><xpath>devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules</xpath></running></config></show>"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "text": "<response status=\"success\"><result total-count=\"1\" count=\"1\"><rules><entry name=\"EP-10-0-1-10-t1-a1b2c3d4\"><from><member>any</member></from><to><member>any</member></to><source><member>EP-src-10-0-1-10</member></source><destination><member>EP-dst-blocked-a-lab-example</member></destination><source-user><member>any</member></source-user><category><member>any</member></category><application><member>any</member></application><service><member>EP-svc-tcp-443</member></service><source-hip><member>any</member></source-hip><destination-hip><member>any</member></destination-hip><action>drop</action><log-end>yes</log-end><description>ticket=1234</description></entry></rules></result></response>"
       }
     }
   ]

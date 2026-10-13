@@ -2,10 +2,10 @@
 
 These tests prove the transport hardening (A.2.12, A.2.13) with real TLS
 handshakes and without any other machine: the server runs in this process
-on 127.0.0.1 and its certificate is made by the `openssl` command when the
+on the loopback address and its certificate is made by the `openssl` command when the
 tests start. The private key exists only in a temporary directory under the
 module's own folder and is deleted when the tests end. Without an `openssl`
-command the tests are skipped.
+command the tests fail with a clear message; they are never skipped.
 
 The server thread belongs to the test; the module itself starts no thread.
 """
@@ -13,53 +13,17 @@ The server thread belongs to the test; the module itself starts no thread.
 from __future__ import annotations
 
 import http.server
-import shutil
 import socket
 import ssl
-import subprocess
-import tempfile
 import threading
 from pathlib import Path
-from typing import Iterator, List, Tuple
+from typing import Any, Iterator, List
 
 import pytest
 
+from loopback import bound_host, loopback_address, make_certificate, scratch_folder
+
 from palo_alto_panos.transport import UrllibWire, WireFailure, WireResponse
-
-OPENSSL = shutil.which("openssl")
-pytestmark = pytest.mark.skipif(OPENSSL is None, reason="no openssl command found")
-
-SCRATCH_PARENT = Path(__file__).resolve().parents[2] / ".test-tmp"
-
-
-def make_certificate(folder: Path, name: str) -> Tuple[Path, Path]:
-    """Create a throwaway self-signed certificate for `localhost`."""
-    key, cert = folder / f"{name}.key", folder / f"{name}.pem"
-    subprocess.run(
-        [
-            str(OPENSSL),
-            "req",
-            "-x509",
-            "-newkey",
-            "ec",
-            "-pkeyopt",
-            "ec_paramgen_curve:prime256v1",
-            "-nodes",
-            "-keyout",
-            str(key),
-            "-out",
-            str(cert),
-            "-days",
-            "2",
-            "-subj",
-            "/CN=localhost",
-            "-addext",
-            "subjectAltName=DNS:localhost",
-        ],
-        check=True,
-        capture_output=True,
-    )
-    return key, cert
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -87,10 +51,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """Keep the test output quiet."""
 
 
+class _LoopbackHTTPServer(http.server.HTTPServer):
+    """An HTTP server bound to the address `localhost` resolves to first."""
+
+    def __init__(self, family: int, sockaddr: Any, handler: type) -> None:
+        """Pick the socket family before the socket is made."""
+        self.address_family = family
+        super().__init__(sockaddr, handler)
+
+
 class Lab:
     """A loopback TLS server and the certificates around it."""
 
     def __init__(self, folder: Path, highest: ssl.TLSVersion) -> None:
+        """Keep the server settings."""
         key, cert = make_certificate(folder, "server")
         _, other = make_certificate(folder, "other")
         self.ca_pem = cert.read_text(encoding="ascii")
@@ -98,7 +72,9 @@ class Lab:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.maximum_version = highest
         context.load_cert_chain(str(cert), str(key))
-        self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        family, sockaddr = loopback_address()
+        self.host = bound_host(sockaddr)
+        self.server = _LoopbackHTTPServer(family, sockaddr, Handler)
         self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -117,17 +93,13 @@ class Lab:
 
 def start_lab(highest: ssl.TLSVersion) -> Iterator[Lab]:
     """Run a loopback server for one test and clean up after it."""
-    SCRATCH_PARENT.mkdir(exist_ok=True)
-    folder = Path(tempfile.mkdtemp(dir=SCRATCH_PARENT))
-    Handler.seen = []
-    lab = Lab(folder, highest)
-    try:
-        yield lab
-    finally:
-        lab.stop()
-        shutil.rmtree(folder, ignore_errors=True)
-        if not any(SCRATCH_PARENT.iterdir()):
-            SCRATCH_PARENT.rmdir()
+    for folder in scratch_folder():
+        Handler.seen = []
+        lab = Lab(folder, highest)
+        try:
+            yield lab
+        finally:
+            lab.stop()
 
 
 @pytest.fixture()
@@ -160,7 +132,7 @@ def test_wrong_ca_bundle_is_a_tls_failure(lab: Lab) -> None:
 
 def test_host_name_is_checked_against_the_certificate(lab: Lab) -> None:
     """A.2.12: the right bundle does not excuse the wrong host name."""
-    url = lab.url("/ok", host="127.0.0.1")
+    url = lab.url("/ok", host=lab.host)
     outcome = UrllibWire(lab.ca_pem).send(url, "GET", {}, None, 5.0)
     assert isinstance(outcome, WireFailure)
     assert outcome.kind == "tls"
@@ -202,17 +174,12 @@ def test_closed_port_is_unreachable_and_provably_unsent(lab: Lab) -> None:
     assert (outcome.kind, outcome.sent) == ("unreachable", False)
 
 
-def test_default_floor_refuses_a_server_limited_to_tls_1_2(old_lab: Lab) -> None:
-    """The house floor: no TLS 1.2 unless the context asks for it."""
+def test_server_limited_to_tls_1_2_is_refused(old_lab: Lab) -> None:
+    """OD-TLS: a server that cannot speak TLS 1.3 is a TLS failure.
+
+    No request reaches the server: the handshake fails first.
+    """
     outcome = UrllibWire(old_lab.ca_pem).send(old_lab.url("/ok"), "GET", {}, None, 5.0)
     assert isinstance(outcome, WireFailure)
     assert outcome.kind == "tls"
     assert Handler.seen == []
-
-
-def test_lowered_floor_reaches_a_server_limited_to_tls_1_2(old_lab: Lab) -> None:
-    """`tls_min_version: 1.2` still verifies and uses an AEAD suite."""
-    wire = UrllibWire(old_lab.ca_pem, "1.2")
-    outcome = wire.send(old_lab.url("/ok"), "GET", {}, None, 5.0)
-    assert isinstance(outcome, WireResponse)
-    assert outcome.status == 200

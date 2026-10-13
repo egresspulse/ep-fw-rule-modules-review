@@ -9,11 +9,34 @@
       "V1.6"
     ],
     "scenario": "remove_provider_block: both rules and their unused objects are deleted, one commit",
-    "origin": "Written by hand from the vendor's published examples and from the assumptions of the module. No firewall sent or received any part of this file. Secrets are replaced by the fixed marker."
+    "origin": "Recorded from tests/fakefw.py, a model of a PAN-OS firewall built from the vendor's published examples, the device facts of 2026-10-09 and the assumptions of the module. No firewall sent or received any part of this file. Secrets are replaced by the fixed marker. Written by tests/synthetic.py; do not edit by hand."
   },
   "exchanges": [
     {
       "request": {
+        "method": "POST",
+        "path": "/api/",
+        "query": [
+          [
+            "type",
+            "op"
+          ],
+          [
+            "cmd",
+            "<show><admins></admins></show>"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "text": "<response status='success'><result><admins><entry><admin>ep-firewall-svc</admin><type>XML API</type></entry></admins></result></response>"
+      }
+    },
+    {
+      "request": {
         "method": "GET",
         "path": "/restapi/v11.1/Policies/SecurityRules",
         "query": [
@@ -44,8 +67,6 @@
             "@total-count": "1",
             "entry": [
               {
-                "@location": "vsys",
-                "@vsys": "vsys1",
                 "@name": "EP-provider-a-pass",
                 "from": {
                   "member": [
@@ -59,7 +80,8 @@
                 },
                 "source": {
                   "member": [
-                    "EP-src-10-0-1-20"
+                    "EP-src-10-0-1-20",
+                    "EP-src-10-0-1-21"
                   ]
                 },
                 "destination": {
@@ -138,8 +160,6 @@
             "@total-count": "1",
             "entry": [
               {
-                "@location": "vsys",
-                "@vsys": "vsys1",
                 "@name": "EP-provider-a-deny",
                 "from": {
                   "member": [
@@ -224,12 +244,10 @@
           "@status": "success",
           "@code": "19",
           "result": {
-            "@count": "3",
-            "@total-count": "3",
+            "@count": "2",
+            "@total-count": "2",
             "entry": [
               {
-                "@location": "vsys",
-                "@vsys": "vsys1",
                 "@name": "EP-provider-a-pass",
                 "from": {
                   "member": [
@@ -243,7 +261,8 @@
                 },
                 "source": {
                   "member": [
-                    "EP-src-10-0-1-20"
+                    "EP-src-10-0-1-20",
+                    "EP-src-10-0-1-21"
                   ]
                 },
                 "destination": {
@@ -286,8 +305,6 @@
                 "description": "ticket=1234"
               },
               {
-                "@location": "vsys",
-                "@vsys": "vsys1",
                 "@name": "EP-provider-a-deny",
                 "from": {
                   "member": [
@@ -342,27 +359,6 @@
                 "action": "drop",
                 "log-end": "yes",
                 "description": "ticket=1234"
-              },
-              {
-                "@location": "vsys",
-                "@vsys": "vsys1",
-                "@name": "customer-allow-web",
-                "action": "allow",
-                "source": {
-                  "member": [
-                    "any"
-                  ]
-                },
-                "destination": {
-                  "member": [
-                    "any"
-                  ]
-                },
-                "service": {
-                  "member": [
-                    "service-https"
-                  ]
-                }
               }
             ]
           }
@@ -428,6 +424,46 @@
           "@status": "success",
           "@code": "20",
           "msg": "command succeeded"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/restapi/v11.1/Objects/Addresses",
+        "query": [
+          [
+            "location",
+            "vsys"
+          ],
+          [
+            "vsys",
+            "vsys1"
+          ],
+          [
+            "name",
+            "EP-src-10-0-1-20"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "@status": "success",
+          "@code": "19",
+          "result": {
+            "@count": "1",
+            "@total-count": "1",
+            "entry": [
+              {
+                "@name": "EP-src-10-0-1-20",
+                "ip-netmask": "10.0.1.20/32"
+              }
+            ]
+          }
         }
       }
     },
@@ -464,6 +500,117 @@
     },
     {
       "request": {
+        "method": "GET",
+        "path": "/restapi/v11.1/Objects/Addresses",
+        "query": [
+          [
+            "location",
+            "vsys"
+          ],
+          [
+            "vsys",
+            "vsys1"
+          ],
+          [
+            "name",
+            "EP-src-10-0-1-21"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "@status": "success",
+          "@code": "19",
+          "result": {
+            "@count": "1",
+            "@total-count": "1",
+            "entry": [
+              {
+                "@name": "EP-src-10-0-1-21",
+                "ip-netmask": "10.0.1.21/32"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "DELETE",
+        "path": "/restapi/v11.1/Objects/Addresses",
+        "query": [
+          [
+            "location",
+            "vsys"
+          ],
+          [
+            "vsys",
+            "vsys1"
+          ],
+          [
+            "name",
+            "EP-src-10-0-1-21"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "@status": "success",
+          "@code": "20",
+          "msg": "command succeeded"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/restapi/v11.1/Objects/Addresses",
+        "query": [
+          [
+            "location",
+            "vsys"
+          ],
+          [
+            "vsys",
+            "vsys1"
+          ],
+          [
+            "name",
+            "EP-dst-blocked-a-lab-example"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "@status": "success",
+          "@code": "19",
+          "result": {
+            "@count": "1",
+            "@total-count": "1",
+            "entry": [
+              {
+                "@name": "EP-dst-blocked-a-lab-example",
+                "fqdn": "blocked-a.lab.example"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "request": {
         "method": "DELETE",
         "path": "/restapi/v11.1/Objects/Addresses",
         "query": [
@@ -490,6 +637,50 @@
           "@status": "success",
           "@code": "20",
           "msg": "command succeeded"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/restapi/v11.1/Objects/Services",
+        "query": [
+          [
+            "location",
+            "vsys"
+          ],
+          [
+            "vsys",
+            "vsys1"
+          ],
+          [
+            "name",
+            "EP-svc-tcp-443"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "@status": "success",
+          "@code": "19",
+          "result": {
+            "@count": "1",
+            "@total-count": "1",
+            "entry": [
+              {
+                "@name": "EP-svc-tcp-443",
+                "protocol": {
+                  "tcp": {
+                    "port": "443"
+                  }
+                }
+              }
+            ]
+          }
         }
       }
     },
@@ -548,7 +739,7 @@
       },
       "response": {
         "status": 200,
-        "text": "<response status=\"success\" code=\"19\"><result><msg><line>Commit job enqueued with jobid 10</line></msg><job>10</job></result></response>"
+        "text": "<response status='success' code='19'><result><msg><line>Commit job enqueued with jobid 10</line></msg><job>10</job></result></response>"
       }
     },
     {
@@ -571,7 +762,7 @@
       },
       "response": {
         "status": 200,
-        "text": "<response status=\"success\"><result><job><tenq>2026/10/09 10:00:00</tenq><tdeq>10:00:00</tdeq><id>10</id><user>ep-firewall-svc</user><type>Commit</type><status>FIN</status><queued>NO</queued><stoppable>no</stoppable><result>OK</result><tfin></tfin><description></description><positionInQ>0</positionInQ><progress>55</progress><details></details></job></result></response>"
+        "text": "<response status='success'><result><job><id>10</id><user>ep-firewall-svc</user><type>Commit</type><status>FIN</status><result>OK</result><details><line></line></details></job></result></response>"
       }
     },
     {
@@ -581,15 +772,11 @@
         "query": [
           [
             "type",
-            "config"
+            "op"
           ],
           [
-            "action",
-            "show"
-          ],
-          [
-            "xpath",
-            "/config/devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules/entry[@name='EP-provider-a-pass']"
+            "cmd",
+            "<show><config><running><xpath>devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules/entry[@name='EP-provider-a-pass']</xpath></running></config></show>"
           ]
         ],
         "headers": {
@@ -608,15 +795,34 @@
         "query": [
           [
             "type",
-            "config"
+            "op"
           ],
           [
-            "action",
-            "show"
+            "cmd",
+            "<show><config><running><xpath>devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules</xpath></running></config></show>"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "text": "<response status=\"success\"><result total-count=\"0\" count=\"0\"><rules></rules></result></response>"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/",
+        "query": [
+          [
+            "type",
+            "op"
           ],
           [
-            "xpath",
-            "/config/devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules/entry[@name='EP-provider-a-deny']"
+            "cmd",
+            "<show><config><running><xpath>devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules/entry[@name='EP-provider-a-deny']</xpath></running></config></show>"
           ]
         ],
         "headers": {
@@ -626,6 +832,29 @@
       "response": {
         "status": 200,
         "text": "<response status=\"error\"><msg><line>No such node</line></msg></response>"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/",
+        "query": [
+          [
+            "type",
+            "op"
+          ],
+          [
+            "cmd",
+            "<show><config><running><xpath>devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules</xpath></running></config></show>"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "text": "<response status=\"success\"><result total-count=\"0\" count=\"0\"><rules></rules></result></response>"
       }
     }
   ]

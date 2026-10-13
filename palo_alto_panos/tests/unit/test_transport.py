@@ -8,6 +8,7 @@ opener raise the exceptions a real connection would.
 from __future__ import annotations
 
 import http.client
+import inspect
 import io
 import json
 import logging
@@ -19,7 +20,14 @@ from email.message import Message
 from typing import Any, List, Optional
 
 import pytest
-from support import BASE_URL, FakeClock, ScriptedWire, json_answer
+import support
+from support import (
+    BASE_URL,
+    LOADABLE_CA_PEM,
+    FakeClock,
+    ScriptedWire,
+    json_answer,
+)
 
 from palo_alto_panos import transport
 from palo_alto_panos.transport import (
@@ -69,6 +77,7 @@ def test_retry_delay_uses_full_jitter_between_zero_and_the_ceiling() -> None:
     drawn: List[Any] = []
 
     def jitter(low: float, high: float) -> float:
+        """Return the upper bound, so waits are predictable."""
         drawn.append((low, high))
         return high / 2
 
@@ -81,7 +90,8 @@ def test_retry_after_is_honoured_over_the_backoff() -> None:
     """A.7: a `Retry-After` value replaces the drawn wait."""
 
     def never(low: float, high: float) -> float:
-        raise AssertionError("jitter must not be drawn")
+        """Fail the test: no wait may happen."""
+        raise support.refuse("jitter must not be drawn")
 
     assert retry_delay(1, 3.0, never) == 3.0
     assert retry_delay(2, 0.0, never) == 0.0
@@ -237,7 +247,7 @@ def test_slow_failures_end_in_timeout_before_the_budget_is_spent() -> None:
     assert clock.now - start <= 10
     assert sum(clock.sleeps) <= 10
     # Each attempt was given only what was left of the budget.
-    assert wire.timeouts[0] == 10
+    assert wire.timeouts[0] == 10 - transport.RETURN_MARGIN_SECONDS
     assert all(
         later < earlier for earlier, later in zip(wire.timeouts, wire.timeouts[1:])
     )
@@ -261,7 +271,8 @@ def test_request_encoding() -> None:
         query=(("type", "op"), ("cmd", "<show><jobs><id>4</id></jobs></show>")),
     )
     assert request.target() == (
-        "/api/?type=op&cmd=%3Cshow%3E%3Cjobs%3E%3Cid%3E4%3C%2Fid%3E%3C%2Fjobs%3E%3C%2Fshow%3E"
+        "/api/?type=op&cmd=%3Cshow%3E%3Cjobs%3E%3Cid%3E4%3C%2Fid%3E"
+        "%3C%2Fjobs%3E%3C%2Fshow%3E"
     )
     assert request.encoded_body() == (None, None)
     with_json = HttpRequest("POST", "/x", json_body={"a": [1]})
@@ -305,9 +316,9 @@ def wire(monkeypatch: pytest.MonkeyPatch) -> UrllibWire:
     monkeypatch.setattr(
         transport,
         "build_tls_context",
-        lambda ca_pem, floor: ssl.create_default_context(),
+        lambda ca_pem: ssl.create_default_context(),
     )
-    return UrllibWire("unused", "1.3")
+    return UrllibWire("unused")
 
 
 def test_opener_has_no_redirect_and_no_proxy_handler(
@@ -319,12 +330,12 @@ def test_opener_has_no_redirect_and_no_proxy_handler(
     monkeypatch.setattr(
         transport,
         "build_tls_context",
-        lambda ca_pem, floor: ssl.create_default_context(),
+        lambda ca_pem: ssl.create_default_context(),
     )
-    built = UrllibWire("unused", "1.3")
+    built = UrllibWire("unused")
     kinds = {type(handler) for handler in built.handlers}
     assert kinds == {
-        urllib.request.HTTPSHandler,
+        transport.BoundedHTTPSHandler,
         urllib.request.HTTPDefaultErrorHandler,
         urllib.request.HTTPErrorProcessor,
         urllib.request.UnknownHandler,
@@ -339,6 +350,7 @@ def fake_open(result: Any) -> Any:
     """Return a stand-in for `OpenerDirector.open` that raises or returns."""
 
     def opened(request: Any, timeout: Optional[float] = None) -> Any:
+        """Return the canned answer instead of a connection."""
         if isinstance(result, BaseException):
             raise result
         return result
@@ -352,6 +364,7 @@ class FakeAnswer(io.BytesIO):
     status = 200
 
     def __init__(self, body: bytes) -> None:
+        """Keep the canned answer."""
         super().__init__(body)
         self.headers = Message()
         self.headers["Content-Type"] = "application/json"
@@ -459,16 +472,20 @@ class Trickle:
     headers = Message()
 
     def __init__(self, clock: List[float]) -> None:
+        """Keep the canned answer."""
         self._clock = clock
 
     def read(self, size: int) -> bytes:
+        """Return the canned body."""
         self._clock[0] += 2.0
         return b"x"
 
     def __enter__(self) -> "Trickle":
+        """Enter the context of the canned answer."""
         return self
 
     def __exit__(self, *args: object) -> None:
+        """Leave the context; nothing to close."""
         return None
 
 
@@ -487,13 +504,20 @@ def test_body_that_trickles_past_the_timeout_is_a_timeout(
 def test_tls_context_rejects_what_is_not_a_certificate() -> None:
     """A bundle the library cannot load never yields a usable context."""
     with pytest.raises(ssl.SSLError):
-        transport.build_tls_context("not a certificate", "1.3")
+        transport.build_tls_context("not a certificate")
 
 
-def test_tls_floors_offer_nothing_below_1_2() -> None:
-    """The context can select 1.3 (default) or 1.2 and nothing older."""
-    assert transport.DEFAULT_TLS_FLOOR == "1.3"
-    assert transport.TLS_FLOORS == {
-        "1.3": ssl.TLSVersion.TLSv1_3,
-        "1.2": ssl.TLSVersion.TLSv1_2,
-    }
+def test_tls_context_speaks_tls_1_3_only_and_has_no_floor_option() -> None:
+    """OD-TLS: the context negotiates TLS 1.3 and nothing else.
+
+    Security finding F2: the pilot offered a 1.2 floor. The builder now takes
+    the CA bundle only, so no caller can lower the version.
+    """
+    context = transport.build_tls_context(LOADABLE_CA_PEM)
+    assert context.minimum_version == ssl.TLSVersion.TLSv1_3
+    assert context.maximum_version == ssl.TLSVersion.TLSv1_3
+    assert context.verify_mode == ssl.CERT_REQUIRED
+    assert context.check_hostname is True
+    assert list(inspect.signature(transport.build_tls_context).parameters) == ["ca_pem"]
+    assert list(inspect.signature(UrllibWire).parameters) == ["ca_pem", "address"]
+    assert not hasattr(transport, "TLS_FLOORS")

@@ -6,7 +6,7 @@
       "V1.2"
     ],
     "scenario": "list_managed_rules: one complete list answer",
-    "origin": "Written by hand from the vendor's published examples and from the assumptions of the module. No firewall sent or received any part of this file. Secrets are replaced by the fixed marker."
+    "origin": "Recorded from tests/fakefw.py, a model of a PAN-OS firewall built from the vendor's published examples, the device facts of 2026-10-09 and the assumptions of the module. No firewall sent or received any part of this file. Secrets are replaced by the fixed marker. Written by tests/synthetic.py; do not edit by hand."
   },
   "exchanges": [
     {
@@ -37,8 +37,6 @@
             "@total-count": "3",
             "entry": [
               {
-                "@location": "vsys",
-                "@vsys": "vsys1",
                 "@name": "EP-10-0-1-10-t1-a1b2c3d4",
                 "from": {
                   "member": [
@@ -95,13 +93,20 @@
                 "description": "ticket=1234"
               },
               {
-                "@location": "vsys",
-                "@vsys": "vsys1",
                 "@name": "customer-allow-web",
-                "action": "allow",
+                "from": {
+                  "member": [
+                    "trust"
+                  ]
+                },
+                "to": {
+                  "member": [
+                    "untrust"
+                  ]
+                },
                 "source": {
                   "member": [
-                    "any"
+                    "10.9.9.0/24"
                   ]
                 },
                 "destination": {
@@ -109,15 +114,20 @@
                     "any"
                   ]
                 },
+                "application": {
+                  "member": [
+                    "any"
+                  ]
+                },
                 "service": {
                   "member": [
-                    "service-https"
+                    "any"
                   ]
-                }
+                },
+                "action": "allow",
+                "log-end": "yes"
               },
               {
-                "@location": "vsys",
-                "@vsys": "vsys1",
                 "@name": "EP-10-0-1-11-t1-b2c3d4e5",
                 "from": {
                   "member": [
@@ -136,7 +146,7 @@
                 },
                 "destination": {
                   "member": [
-                    "EP-dst-blocked-b-lab-example"
+                    "EP-dst-blocked-c-lab-example"
                   ]
                 },
                 "source-user": {

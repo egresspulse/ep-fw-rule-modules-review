@@ -5,8 +5,8 @@
       "V1.1",
       "V1.11"
     ],
-    "scenario": "health_check: one REST list call with a page of one, one system information request",
-    "origin": "Written by hand from the vendor's published examples and from the assumptions of the module. No firewall sent or received any part of this file. Secrets are replaced by the fixed marker."
+    "scenario": "health_check: the read-only requests of A.4.3",
+    "origin": "Recorded from tests/fakefw.py, a model of a PAN-OS firewall built from the vendor's published examples, the device facts of 2026-10-09 and the assumptions of the module. No firewall sent or received any part of this file. Secrets are replaced by the fixed marker. Written by tests/synthetic.py; do not edit by hand."
   },
   "exchanges": [
     {
@@ -21,10 +21,6 @@
           [
             "vsys",
             "vsys1"
-          ],
-          [
-            "limit",
-            "1"
           ]
         ],
         "headers": {
@@ -41,10 +37,60 @@
             "@total-count": "1",
             "entry": [
               {
-                "@location": "vsys",
-                "@vsys": "vsys1",
-                "@name": "customer-allow-web",
-                "action": "allow"
+                "@name": "EP-10-0-1-10-t1-a1b2c3d4",
+                "from": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "to": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "source": {
+                  "member": [
+                    "EP-src-10-0-1-10"
+                  ]
+                },
+                "destination": {
+                  "member": [
+                    "EP-dst-blocked-a-lab-example"
+                  ]
+                },
+                "source-user": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "category": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "application": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "service": {
+                  "member": [
+                    "EP-svc-tcp-443"
+                  ]
+                },
+                "source-hip": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "destination-hip": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "action": "drop",
+                "log-end": "yes",
+                "description": "ticket=1234"
               }
             ]
           }
@@ -71,7 +117,30 @@
       },
       "response": {
         "status": 200,
-        "text": "<response status=\"success\"><result><system><hostname>fw-lab</hostname><model>PA-VM</model><serial>000000000000001</serial><sw-version>11.1.4</sw-version></system></result></response>"
+        "text": "<response status='success'><result><system><hostname>fw-fake</hostname><model>PA-VM</model><serial>000000000000001</serial><sw-version>11.1.15</sw-version></system></result></response>"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/",
+        "query": [
+          [
+            "type",
+            "op"
+          ],
+          [
+            "cmd",
+            "<show><config><running><xpath>devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules</xpath></running></config></show>"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "text": "<response status=\"success\"><result total-count=\"1\" count=\"1\"><rules><entry name=\"EP-10-0-1-10-t1-a1b2c3d4\"><from><member>any</member></from><to><member>any</member></to><source><member>EP-src-10-0-1-10</member></source><destination><member>EP-dst-blocked-a-lab-example</member></destination><source-user><member>any</member></source-user><category><member>any</member></category><application><member>any</member></application><service><member>EP-svc-tcp-443</member></service><source-hip><member>any</member></source-hip><destination-hip><member>any</member></destination-hip><action>drop</action><log-end>yes</log-end><description>ticket=1234</description></entry></rules></result></response>"
       }
     }
   ]

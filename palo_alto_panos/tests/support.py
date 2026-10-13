@@ -9,6 +9,7 @@ Every credential here is an obvious fake.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
@@ -18,6 +19,27 @@ from palo_alto_panos import Context, PaloAltoPanosAdapter
 from palo_alto_panos.transport import WireFailure, WireOutcome, WireResponse
 
 RECORDINGS = Path(__file__).parent / "recordings" / "synthetic"
+
+# Security item R2-S-F10: the adapter turns every exception of a call into
+# VENDOR_ERROR, an AssertionError of a test double included. So a double
+# that refuses a request records the refusal here as well; the autouse
+# fixture of tests/conftest.py fails a test that left one behind.
+REFUSALS: List[str] = []
+
+
+def refuse(message: str) -> AssertionError:
+    """Record a refusal of a test double and return the error to raise."""
+    REFUSALS.append(message)
+    return AssertionError(message)
+
+
+def take_refusals() -> List[str]:
+    """Return the refusals recorded so far and forget them."""
+    taken = list(REFUSALS)
+    REFUSALS.clear()
+    return taken
+
+
 MARKER = "***REDACTED***"
 
 BASE_URL = "https://fw.lab.example"
@@ -28,6 +50,22 @@ FAKE_TOKEN = "FAKE-TOKEN-not-real"
 # Not a certificate: the test doubles never build a TLS context from it.
 FAKE_CA_PEM = (
     "-----BEGIN CERTIFICATE-----\nRkFLRS1ub3QtYS1jZXJ0aWZpY2F0ZQ==\n"
+    "-----END CERTIFICATE-----\n"
+)
+# A real certificate with no use: a self-signed CA made once for these tests,
+# whose private key was deleted when it was made. Tests that need the TLS
+# library to load a bundle use it; nothing ever connects with it.
+LOADABLE_CA_PEM = (
+    "-----BEGIN CERTIFICATE-----\n"
+    "MIIBgzCCASmgAwIBAgIUNFyC0fJHjhBzWqOx9MEUfCGo14EwCgYIKoZIzj0EAwIw\n"
+    "FzEVMBMGA1UEAwwMdGVzdC1vbmx5LWNhMB4XDTI2MTAxMTE4NDc1NVoXDTM2MTAw\n"
+    "ODE4NDc1NVowFzEVMBMGA1UEAwwMdGVzdC1vbmx5LWNhMFkwEwYHKoZIzj0CAQYI\n"
+    "KoZIzj0DAQcDQgAEngz1ZOmfa3DbkV3dZDIXz7bnzzsc4m2q2LMZqLc4p5euIL3i\n"
+    "Mdh/8GhkbQE/n/5lYirLXKOdmT6UXYZ/t0jHqqNTMFEwHQYDVR0OBBYEFJ0LiEEA\n"
+    "ZIVESDVund8u4eRpuPq3MB8GA1UdIwQYMBaAFJ0LiEEAZIVESDVund8u4eRpuPq3\n"
+    "MA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSAAwRQIgazDadyN3zk8bAuSQ\n"
+    "O/aO/xbgTh+pXuAYSX/xc7sRB0kCIQDXUcDDAr3mlc18T/PmCvfNk2SH5fSK3aiT\n"
+    "cFvKAn0JvA==\n"
     "-----END CERTIFICATE-----\n"
 )
 REQUEST_ID = "11111111-2222-4333-8444-555555555555"
@@ -46,7 +84,6 @@ def make_context(**changes: Any) -> Context:
         "credentials": {"kind": "api_key", "api_key": FAKE_API_KEY},
         "ca_pem": FAKE_CA_PEM,
         "managed_prefix": "EP-",
-        "deadline_seconds": 25,
         "placement": {"mode": "top"},
         "vendor_options": {"rest_version": "v11.1", "commit_admin": FAKE_USER},
     }
@@ -111,6 +148,7 @@ class FakeClock:
     """A clock that moves only when a test or a fake sleep moves it."""
 
     def __init__(self) -> None:
+        """Keep what the double needs; nothing is sent yet."""
         self.now = 1000.0
         self.sleeps: List[float] = []
 
@@ -131,8 +169,9 @@ Step = Union[WireOutcome, Callable[[], WireOutcome]]
 class ScriptedWire:
     """Answer requests from a list and remember what was sent.
 
-    `cost` seconds pass on the clock for every request, which lets a test
-    spend a deadline budget without waiting.
+    `cost` seconds pass on the clock for every request, at most its timeout
+    as a real wire would, which lets a test spend a deadline budget without
+    waiting.
     """
 
     def __init__(
@@ -142,6 +181,7 @@ class ScriptedWire:
         cost: float = 0.0,
         repeat_last: bool = False,
     ) -> None:
+        """Keep what the double needs; nothing is sent yet."""
         self.steps = list(steps)
         self.sent: List[Sent] = []
         self.timeouts: List[float] = []
@@ -161,9 +201,10 @@ class ScriptedWire:
         self.sent.append((method, url, dict(headers), body))
         self.timeouts.append(timeout)
         if self._clock is not None:
-            self._clock.now += self._cost
+            # A real wire never takes longer than its timeout (OD-DEADLINE).
+            self._clock.now += min(self._cost, max(timeout, 0.0))
         if not self.steps:
-            raise AssertionError(f"unexpected request: {method} {url}")
+            raise refuse(f"unexpected request: {method} {url}")
         step = self.steps[0] if self._repeat_last and len(self.steps) == 1 else None
         if step is None:
             step = self.steps.pop(0)
@@ -226,6 +267,7 @@ class ReplayWire:
     """
 
     def __init__(self, name: str, api_key: Optional[str] = FAKE_API_KEY) -> None:
+        """Keep what the double needs; nothing is sent yet."""
         path = RECORDINGS / name
         self.recording = json.loads(path.read_text(encoding="ascii"))
         self.exchanges: List[Dict[str, Any]] = list(self.recording["exchanges"])
@@ -242,7 +284,23 @@ class ReplayWire:
         body: Optional[bytes],
         timeout: float,
     ) -> WireOutcome:
-        """Compare the request with the recording and return its answer."""
+        """Compare the request with the recording and return its answer.
+
+        A difference is recorded as a refusal (R2-S-F10) and raised.
+        """
+        try:
+            return self._compare(url, method, headers, body)
+        except AssertionError as error:
+            raise refuse(str(error)) from None
+
+    def _compare(
+        self,
+        url: str,
+        method: str,
+        headers: Dict[str, str],
+        body: Optional[bytes],
+    ) -> WireOutcome:
+        """Check one request against the recording; return its answer."""
         self.sent.append((method, url, dict(headers), body))
         where = f"request {self.position + 1}"
         assert self.position < len(self.exchanges), f"{where}: not in the recording"
@@ -315,19 +373,57 @@ class ReplayWire:
         return [(method, url[len(BASE_URL) :]) for method, url, _, _ in self.sent]
 
 
-def adapter_with(wire: Any, clock: Optional[FakeClock] = None) -> PaloAltoPanosAdapter:
+# The address every test host name resolves to: TEST-NET-1 (RFC 5737), which
+# the address rules of OD-ADDR accept and which no test ever connects to.
+TEST_ADDRESS = "192.0.2.10"
+
+
+def fake_resolver(host: str, port: int, seconds_left: float) -> List[str]:
+    """Resolve every host name of the tests without a lookup."""
+    return [TEST_ADDRESS]
+
+
+class LoopbackAdapter(PaloAltoPanosAdapter):
+    """An adapter that may connect to the loopback address, for loopback tests.
+
+    OD-ADDR makes the module refuse loopback addresses. Tests that run a TLS
+    server on the loopback address use this subclass, which lets that address
+    through; the module offers no switch for it, in a context or otherwise.
+    """
+
+    def _address_refusal(self, address: Any) -> Optional[str]:
+        """Accept a loopback address; apply the module's rules to anything else."""
+        if address.is_loopback:
+            return None
+        return super()._address_refusal(address)
+
+
+def adapter_with(
+    wire: Any,
+    clock: Optional[FakeClock] = None,
+    deadline_seconds: float = 25.0,
+    proven: bool = True,
+) -> PaloAltoPanosAdapter:
     """Return an adapter bound to a test wire and a fake clock.
 
     The jitter always draws the upper bound, so a test sees the longest
-    wait the retry rules allow.
+    wait the retry rules allow. With `proven` the adapter holds the V1.21
+    proof for the test key and administrator already, as it would after its
+    first commit in a process; the tests of that proof pass `proven=False`.
     """
     clock = clock or FakeClock()
-    return PaloAltoPanosAdapter(
-        lambda ca_pem, floor: wire,
+    adapter = PaloAltoPanosAdapter(
+        lambda ca_pem, address: wire,
+        deadline_seconds=deadline_seconds,
+        resolver=fake_resolver,
         clock=clock,
         sleep=clock.sleep,
         jitter=lambda low, high: high,
     )
+    if proven:
+        digest = hashlib.sha256(FAKE_API_KEY.encode("utf-8")).hexdigest()
+        adapter._proven.add((BASE_URL, digest, FAKE_USER))
+    return adapter
 
 
 def deleted_names(pairs: Sequence[Tuple[str, str]]) -> List[str]:

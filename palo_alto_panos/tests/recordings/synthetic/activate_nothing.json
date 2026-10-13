@@ -3,9 +3,63 @@
     "marker": "SYNTHETIC",
     "depends_on": [],
     "scenario": "activate with nothing staged: the documented no-changes answer is success",
-    "origin": "Written by hand from the vendor's published examples and from the assumptions of the module. No firewall sent or received any part of this file. Secrets are replaced by the fixed marker."
+    "origin": "Recorded from tests/fakefw.py, a model of a PAN-OS firewall built from the vendor's published examples, the device facts of 2026-10-09 and the assumptions of the module. No firewall sent or received any part of this file. Secrets are replaced by the fixed marker. Written by tests/synthetic.py; do not edit by hand."
   },
   "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/",
+        "query": [
+          [
+            "type",
+            "op"
+          ],
+          [
+            "cmd",
+            "<show><admins></admins></show>"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "text": "<response status='success'><result><admins><entry><admin>ep-firewall-svc</admin><type>XML API</type></entry></admins></result></response>"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/restapi/v11.1/Policies/SecurityRules",
+        "query": [
+          [
+            "location",
+            "vsys"
+          ],
+          [
+            "vsys",
+            "vsys1"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "@status": "success",
+          "@code": "19",
+          "result": {
+            "@count": "0",
+            "@total-count": "0",
+            "entry": []
+          }
+        }
+      }
+    },
     {
       "request": {
         "method": "POST",
@@ -30,7 +84,61 @@
       },
       "response": {
         "status": 200,
-        "text": "<response status=\"success\" code=\"19\"><msg>There are no changes to commit.</msg></response>"
+        "text": "<response status='success' code='19'><msg>There are no changes to commit.</msg></response>"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/restapi/v11.1/Policies/SecurityRules",
+        "query": [
+          [
+            "location",
+            "vsys"
+          ],
+          [
+            "vsys",
+            "vsys1"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "@status": "success",
+          "@code": "19",
+          "result": {
+            "@count": "0",
+            "@total-count": "0",
+            "entry": []
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/",
+        "query": [
+          [
+            "type",
+            "op"
+          ],
+          [
+            "cmd",
+            "<show><config><running><xpath>devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules</xpath></running></config></show>"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "text": "<response status=\"success\"><result total-count=\"0\" count=\"0\"><rules></rules></result></response>"
       }
     }
   ]

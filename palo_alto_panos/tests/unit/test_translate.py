@@ -27,7 +27,6 @@ from palo_alto_panos.translate import (
     KIND_ADDRESS,
     KIND_SERVICE,
     RuleSpec,
-    RuleView,
     Settings,
     ValidationFailure,
 )
@@ -59,18 +58,16 @@ def test_defaults_of_the_context() -> None:
     assert found.to_zones == ("any",)
     assert found.log_setting is None
     assert found.placement_mode == "top"
-    assert found.tls_floor == "1.3"
     assert found.prefix == "EP-"
-    assert found.deadline_seconds == 25.0
 
 
 def test_commit_admin_defaults_to_the_user_of_the_credentials() -> None:
-    """Section 1.2: the account that owns the key, when the module knows it."""
+    """Section 1.2, OD-COMMIT-ADMIN: the user's own name; required with a key."""
     assert translate.settings_from_context(password_context()).commit_admin == (
         "ep-firewall-svc"
     )
-    no_admin = settings(vendor_options={"rest_version": "v11.1"})
-    assert no_admin.commit_admin is None
+    with pytest.raises(ValidationFailure, match="required with an API key"):
+        settings(vendor_options={"rest_version": "v11.1"})
 
 
 @pytest.mark.parametrize(
@@ -125,14 +122,47 @@ def test_mgmt_url_keeps_port_and_brackets() -> None:
         {"log_setting": "x\ny"},
         {"commit_admin": "admin</member>"},
         {"commit_admin": 5},
-        {"tls_min_version": "1.1"},
-        {"tls_min_version": 1.3},
+        {"tls_min_version": "1.3"},
+        {"tls_min_version": "1.2"},
     ],
 )
 def test_vendor_options_that_are_refused(bad: Dict[str, Any]) -> None:
     """A.5: an unknown key or an unusable value of `vendor_options`."""
     with pytest.raises(ValidationFailure):
         settings(vendor_options=options(**bad))
+
+
+def test_tls_floor_option_is_refused_as_an_unknown_key() -> None:
+    """OD-TLS: TLS 1.3 only; `tls_min_version` is no longer a key of A.5.
+
+    Security finding F2: the pilot accepted "1.2" from the context.
+    """
+    for value in ("1.2", "1.3"):
+        with pytest.raises(ValidationFailure, match="tls_min_version"):
+            settings(vendor_options=options(tls_min_version=value))
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"vsys": "vsys1\n"},
+        {"rest_version": "v11.1\n"},
+        {"commit_admin": "ep-firewall-svc\n"},
+    ],
+)
+def test_values_ending_in_a_line_break_are_refused(bad: Dict[str, Any]) -> None:
+    """Security item N3: no pattern lets a final line break through."""
+    with pytest.raises(ValidationFailure):
+        settings(vendor_options=options(**bad))
+
+
+def test_name_and_host_ending_in_a_line_break_are_refused() -> None:
+    """Security item N3: the same for a name, a host and a header value."""
+    with pytest.raises(ValidationFailure):
+        translate.check_name("EP-rule\n", "rule_name", "EP-")
+    with pytest.raises(ValidationFailure):
+        settings(mgmt_url="https://fw.lab.example\n")
+    assert translate.header_safe("KEY\n") is False
 
 
 def test_rest_version_is_required() -> None:
@@ -142,14 +172,13 @@ def test_rest_version_is_required() -> None:
 
 
 def test_vendor_options_that_are_accepted() -> None:
-    """Section 1.2: every documented key, plus the TLS floor."""
+    """Section 1.2: every documented key."""
     found = settings(
         vendor_options=options(
             vsys="vsys2",
             from_zones=["trust"],
             to_zones=["untrust", "dmz"],
             log_setting="lf-profile-1",
-            tls_min_version="1.2",
         )
     )
     assert (found.vsys, found.from_zones, found.to_zones) == (
@@ -158,7 +187,6 @@ def test_vendor_options_that_are_accepted() -> None:
         ("untrust", "dmz"),
     )
     assert found.log_setting == "lf-profile-1"
-    assert found.tls_floor == "1.2"
 
 
 @pytest.mark.parametrize(
@@ -215,12 +243,8 @@ def test_credentials_that_are_refused(credentials: Dict[str, Any]) -> None:
         {"ca_pem": None},
         {"managed_prefix": ""},
         {"managed_prefix": "EP."},
+        {"deadline_seconds": 25},
         {"deadline_seconds": 0},
-        {"deadline_seconds": -1},
-        {"deadline_seconds": True},
-        {"deadline_seconds": "25"},
-        {"deadline_seconds": float("inf")},
-        {"deadline_seconds": float("nan")},
     ],
 )
 def test_context_values_that_are_refused(changes: Dict[str, Any]) -> None:
@@ -317,6 +341,7 @@ def test_destination_kinds_are_written_as_given() -> None:
     """A.6: `ip` becomes a host mask, `cidr` and `fqdn` stay as given."""
 
     def destination_fields(kind: str, value: str) -> Dict[str, Any]:
+        """Return the object fields of one destination."""
         destination = {"kind": kind, "value": value, "object_name": DST_OBJECT}
         plan = translate.plan_block(block_payload(destination=destination), settings())
         return plan.objects[1].fields
@@ -521,25 +546,6 @@ def test_two_exempt_sources_must_not_share_an_object_name() -> None:
         translate.plan_provider_block(payload, settings())
 
 
-def test_provider_rule_id_round_trip_and_refusals() -> None:
-    """The id names both rules; anything else is not a provider block id."""
-    rule_id = translate.provider_rule_id("EP-d", "EP-p")
-    assert rule_id == '{"deny_rule":"EP-d","pass_rule":"EP-p"}'
-    assert translate.parse_provider_rule_id(rule_id, "EP-") == ("EP-d", "EP-p")
-    for bad in (
-        "EP-d",
-        "{}",
-        "[]",
-        '{"deny_rule":"EP-d"}',
-        '{"deny_rule":"EP-d","pass_rule":"other"}',
-        '{"deny_rule":"x","pass_rule":"EP-p"}',
-        '{"deny_rule":"EP-d","pass_rule":"EP-p","extra":1}',
-        None,
-    ):
-        with pytest.raises(ValidationFailure):
-            translate.parse_provider_rule_id(bad, "EP-")
-
-
 # --- requests ----------------------------------------------------------------
 
 
@@ -668,8 +674,6 @@ def test_move_list_replace_and_delete_requests() -> None:
     assert translate.list_rules(settings()).target() == (
         f"{RULES_PATH}?location=vsys&vsys=vsys1"
     )
-    paged = translate.list_rules(settings(), limit=5, offset=10)
-    assert paged.target().endswith("&limit=5&offset=10")
     plan = translate.plan_block(block_payload(), settings())
     replace = translate.replace_rule(settings(), plan.rule)
     assert replace.method == "PUT"
@@ -743,51 +747,72 @@ def test_members_accepts_a_list_or_a_lone_string() -> None:
 
 def rule_entry(**changes: Any) -> Dict[str, Any]:
     """Build a rule entry as the firewall would return the test rule."""
-    entry: Dict[str, Any] = {
-        "@name": RULE,
-        "source": {"member": [SRC_OBJECT]},
-        "destination": {"member": [DST_OBJECT]},
-        "service": {"member": [SVC_OBJECT]},
-        "action": "drop",
-    }
+    plan = translate.plan_block(block_payload(), settings())
+    entry: Dict[str, Any] = {"@name": RULE}
+    entry.update(translate.rule_fields(settings(), plan.rule))
     entry.update(changes)
     return entry
 
 
 @pytest.mark.parametrize(
-    "changes",
+    "changes, field",
     [
-        {"source": {"member": ["EP-src-other"]}},
-        {"source": {"member": [SRC_OBJECT, "EP-src-other"]}},
-        {"source": {"member": ["any"]}},
-        {"destination": {"member": ["EP-dst-other"]}},
-        {"service": {"member": ["any"]}},
-        {"action": "allow"},
-        {"action": "deny"},
-        {"action": "reset-both"},
-        {"disabled": "yes"},
-        {"negate-source": "yes"},
-        {"negate-destination": "yes"},
+        ({"from": {"member": ["trust"]}}, "from"),
+        ({"to": {"member": ["untrust"]}}, "to"),
+        ({"source": {"member": ["EP-src-other"]}}, "source"),
+        ({"source": {"member": [SRC_OBJECT, "EP-src-other"]}}, "source"),
+        ({"source": {"member": ["any"]}}, "source"),
+        ({"destination": {"member": ["EP-dst-other"]}}, "destination"),
+        ({"negate-source": "yes"}, "negate-source"),
+        ({"negate-destination": "yes"}, "negate-destination"),
+        ({"source-user": {"member": ["corp\\alice"]}}, "source-user"),
+        ({"application": {"member": ["ssl"]}}, "application"),
+        ({"service": {"member": ["any"]}}, "service"),
+        ({"category": {"member": ["social-networking"]}}, "category"),
+        ({"source-hip": {"member": ["managed"]}}, "source-hip"),
+        ({"destination-hip": {"member": ["managed"]}}, "destination-hip"),
+        ({"schedule": "office-hours"}, "schedule"),
+        ({"action": "allow"}, "action"),
+        ({"action": "deny"}, "action"),
+        ({"action": "reset-both"}, "action"),
+        ({"disabled": "yes"}, "disabled"),
     ],
 )
-def test_rule_with_other_content_does_not_match(changes: Dict[str, Any]) -> None:
-    """A.2.5: other source, destination or action is a different rule.
+def test_every_match_field_that_differs_is_named(
+    changes: Dict[str, Any], field: str
+) -> None:
+    """Section 1.2 "Match on PAN-OS", decision D3, M2: each field compared.
 
-    The service, a disabled rule and a negated match count as different
-    too; each would otherwise let "already present" claim a block that the
-    rule on the firewall does not perform.
+    A rule narrowed to one zone, one application or one user, or limited in
+    time, or switched off, is not the rule the payload asks for, and the
+    field that differs is named.
     """
     plan = translate.plan_block(block_payload(), settings())
+    expected = translate.expected_view(settings(), plan.rule)
     view = translate.rule_view(rule_entry(**changes))
-    assert translate.rule_matches(plan.rule, view) is False
+    assert translate.rule_differences(expected, view) == [field]
 
 
 def test_rule_with_the_same_content_matches() -> None:
-    """A.2.5: same source, destination, service and action."""
+    """Section 1.2: the same match fields; description and logging aside."""
     plan = translate.plan_block(block_payload(), settings())
+    expected = translate.expected_view(settings(), plan.rule)
     view = translate.rule_view(rule_entry(disabled="no", description="other text"))
-    assert translate.rule_matches(plan.rule, view) is True
+    assert translate.rule_differences(expected, view) == []
     assert view.enabled is True
+
+
+def test_fields_that_mean_any_when_absent() -> None:
+    """V1.15 (assumed): a rule without source-user, category or HIP is "any"."""
+    plan = translate.plan_block(block_payload(), settings())
+    expected = translate.expected_view(settings(), plan.rule)
+    entry = rule_entry()
+    for key in ("source-user", "category", "source-hip", "destination-hip"):
+        del entry[key]
+    assert translate.rule_differences(expected, translate.rule_view(entry)) == []
+    del entry["application"]
+    differences = translate.rule_differences(expected, translate.rule_view(entry))
+    assert differences == ["application"]
 
 
 def test_object_matches_by_meaning() -> None:
@@ -820,11 +845,7 @@ def test_observed_and_managed_rule_shapes() -> None:
     """A.4.6, A.4.8: what a result and a list entry carry."""
     view = translate.rule_view(rule_entry(disabled="yes"))
     observed = translate.observed_rule(view)
-    assert (observed.name, observed.source, observed.destination) == (
-        RULE,
-        [SRC_OBJECT],
-        [DST_OBJECT],
-    )
+    assert (observed.source, observed.destination) == ([SRC_OBJECT], [DST_OBJECT])
     assert (observed.service, observed.action, observed.enabled) == (
         [SVC_OBJECT],
         "drop",
@@ -849,16 +870,23 @@ def test_placement_holds() -> None:
 
 def test_unreferenced_keeps_shared_and_foreign_names() -> None:
     """A.2.4, A.2.8: only managed names that no other rule uses are returned."""
-    other = RuleView(
-        "EP-other", ("EP-src-shared",), ("EP-dst-x",), ("EP-svc-shared",), "drop", True
+    other = translate.rule_view(
+        {
+            "@name": "EP-other",
+            "source": {"member": ["EP-src-shared"]},
+            "destination": {"member": ["EP-dst-x"]},
+            "service": {"member": ["EP-svc-shared"]},
+            "action": "drop",
+        }
     )
-    customer = RuleView(
-        "customer",
-        ("any",),
-        ("EP-dst-used-by-customer",),
-        ("service-https",),
-        "allow",
-        True,
+    customer = translate.rule_view(
+        {
+            "@name": "customer",
+            "source": {"member": ["any"]},
+            "destination": {"member": ["EP-dst-used-by-customer"]},
+            "service": {"member": ["service-https"]},
+            "action": "allow",
+        }
     )
     names = [
         "EP-src-only-mine",
@@ -890,3 +918,57 @@ def test_quoting_characters_are_refused_whatever_the_assumed_pattern_allows(
     for bad in ("EP-a'b", 'EP-a"b', "EP-a]b", "EP-a[b", "EP-a/b", "EP-a<b", "EP-a&b"):
         with pytest.raises(ValidationFailure):
             translate.check_name(bad, "rule_name", "EP-")
+
+
+@pytest.mark.parametrize(
+    "changes, named",
+    [
+        (
+            {
+                "source": {
+                    "kind": "ip",
+                    "value": "10.0.1.10",
+                    "object_name": SRC_OBJECT,
+                    "zone": "trust",
+                }
+            },
+            "source.zone",
+        ),
+        (
+            {
+                "destination": {
+                    "kind": "fqdn",
+                    "value": "blocked-a.lab.example",
+                    "object_name": DST_OBJECT,
+                    "ttl": 5,
+                }
+            },
+            "destination.ttl",
+        ),
+        (
+            {
+                "service": {
+                    "protocol": "tcp",
+                    "port": 443,
+                    "object_name": SVC_OBJECT,
+                    "source_port": 1024,
+                }
+            },
+            "service.source_port",
+        ),
+    ],
+)
+def test_unknown_field_inside_a_payload_object_is_validation(
+    changes: Dict[str, Any], named: str
+) -> None:
+    """A.6, A.7: an unknown field at any depth of the payload is refused."""
+    with pytest.raises(ValidationFailure, match=f"unknown payload field: {named}"):
+        translate.plan_block(block_payload(**changes), settings())
+
+
+def test_unknown_field_of_an_exempt_source_is_validation() -> None:
+    """A.6: the exempt sources of a provider block are checked the same way."""
+    payload = provider_payload(["10.0.1.20"])
+    payload["exempt_sources"][0]["comment"] = "x"
+    with pytest.raises(ValidationFailure, match="exempt_sources entry.comment"):
+        translate.plan_provider_block(payload, settings())

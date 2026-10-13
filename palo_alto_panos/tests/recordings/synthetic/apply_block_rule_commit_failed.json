@@ -9,9 +9,32 @@
       "V1.7"
     ],
     "scenario": "the commit job finishes with a failure: ACTIVATION_FAILED, staged changes deleted",
-    "origin": "Written by hand from the vendor's published examples and from the assumptions of the module. No firewall sent or received any part of this file. Secrets are replaced by the fixed marker."
+    "origin": "Recorded from tests/fakefw.py, a model of a PAN-OS firewall built from the vendor's published examples, the device facts of 2026-10-09 and the assumptions of the module. No firewall sent or received any part of this file. Secrets are replaced by the fixed marker. Written by tests/synthetic.py; do not edit by hand."
   },
   "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/",
+        "query": [
+          [
+            "type",
+            "op"
+          ],
+          [
+            "cmd",
+            "<show><admins></admins></show>"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "text": "<response status='success'><result><admins><entry><admin>ep-firewall-svc</admin><type>XML API</type></entry></admins></result></response>"
+      }
+    },
     {
       "request": {
         "method": "GET",
@@ -444,6 +467,96 @@
     },
     {
       "request": {
+        "method": "GET",
+        "path": "/restapi/v11.1/Policies/SecurityRules",
+        "query": [
+          [
+            "location",
+            "vsys"
+          ],
+          [
+            "vsys",
+            "vsys1"
+          ]
+        ],
+        "headers": {
+          "X-PAN-KEY": "***REDACTED***"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "@status": "success",
+          "@code": "19",
+          "result": {
+            "@count": "1",
+            "@total-count": "1",
+            "entry": [
+              {
+                "@location": "vsys",
+                "@vsys": "vsys1",
+                "@name": "EP-10-0-1-10-t1-a1b2c3d4",
+                "from": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "to": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "source": {
+                  "member": [
+                    "EP-src-10-0-1-10"
+                  ]
+                },
+                "destination": {
+                  "member": [
+                    "EP-dst-blocked-a-lab-example"
+                  ]
+                },
+                "source-user": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "category": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "application": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "service": {
+                  "member": [
+                    "EP-svc-tcp-443"
+                  ]
+                },
+                "source-hip": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "destination-hip": {
+                  "member": [
+                    "any"
+                  ]
+                },
+                "action": "drop",
+                "log-end": "yes",
+                "description": "ticket=1234"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "request": {
         "method": "POST",
         "path": "/api/",
         "query": [
@@ -466,7 +579,7 @@
       },
       "response": {
         "status": 200,
-        "text": "<response status=\"success\" code=\"19\"><result><msg><line>Commit job enqueued with jobid 5</line></msg><job>5</job></result></response>"
+        "text": "<response status='success' code='19'><result><msg><line>Commit job enqueued with jobid 5</line></msg><job>5</job></result></response>"
       }
     },
     {
@@ -489,7 +602,7 @@
       },
       "response": {
         "status": 200,
-        "text": "<response status=\"success\"><result><job><tenq>2026/10/09 10:00:00</tenq><tdeq>10:00:00</tdeq><id>5</id><user>ep-firewall-svc</user><type>Commit</type><status>FIN</status><queued>NO</queued><stoppable>no</stoppable><result>FAIL</result><tfin></tfin><description></description><positionInQ>0</positionInQ><progress>55</progress><details><line>Validation Error: rule is invalid</line></details></job></result></response>"
+        "text": "<response status='success'><result><job><id>5</id><user>ep-firewall-svc</user><type>Commit</type><status>FIN</status><result>FAIL</result><details><line>Validation Error: commit failed</line></details></job></result></response>"
       }
     },
     {

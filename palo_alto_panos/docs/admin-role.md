@@ -1,50 +1,46 @@
 # Admin Role profile for the module's administrator
 
-**Status: not tested.** No firewall was available. The settings below are derived from the statement of work (section 1.6), the vendor fact sheet (item 8) and the requests the module sends. Lines marked ASSUMED rest on a fact nobody has verified; the verification item is named.
+**Status: the role exists on the lab firewall and was measured there (device facts of 2026-10-09, PAN-OS 11.1.15).** The item names and the reads below are VERIFIED on that device. That the module's writes and commits work under it is NOT VERIFIED until the acceptance suite (`tests/acceptance/`) has run.
 
 ## Account
 
-- One dedicated administrator, used by the module and by nothing and nobody else. The partial commit by administrator depends on that (statement of work, 1.7).
-- Type: role-based administrator. Role scope: Device, or Virtual System when the firewall has more than one virtual system and the module works in one. ASSUMED that a Virtual System role can run the partial commit and the read of the running configuration; not verified.
-- Authentication: local account with a password, or an API key generated for it. Set the API key lifetime (Device > Setup > Management > Authentication Settings) to the customer's policy; an expired key is renewed by the module only when it holds the user and password.
+- One dedicated administrator, used by the module and by nothing and nobody else. The partial commit names this administrator and commits everything it has staged (statement of work 1.7, OD-COMMIT-ADMIN).
+- Type: role-based administrator with a role profile scoped to the device (the lab role is `ep-fw-api`, the lab account `ep-firewall-svc`).
+- Credentials: an API key generated for the account (the lab used an API key certificate, so keys are 737 characters long; key lifetime 43200 minutes), or the account's user and password. With an API key, `vendor_options.commit_admin` must name this account; before its first commit in a process the module proves by a read that the key belongs to it (V1.21, NOT VERIFIED; it fails closed when the proof does not hold).
 
-## Steps
+## The role
 
-1. Device > Admin Roles > Add. Name it, for example `ep-rule-module` (at most 31 characters, documented).
-2. Web UI tab: disable everything. The account does not use the web interface.
-3. XML API tab:
+The role is created with every item written out; anything not listed is `disable` (device facts: a role created through the XML API holds only what is written into it; the lab wrote all 231 web items and all REST items but three as `disable`).
 
-| Feature | Setting | Why |
-|---|---|---|
-| Commit | Enable | The partial commit (`type=commit&action=partial`) |
-| Operational Requests | Enable | Job status (`type=op`, `show jobs id`), job list, system information |
-| Configuration | Enable. ASSUMED needed (V1.4) | The module reads the running configuration with `type=config&action=show`, which is the documented way to read the active configuration. The statement of work does not grant this feature. See the warning below. |
-| Report, Log, User-ID Agent, Export, Import | Disable | Not used |
-
-4. REST API tab (item names ASSUMED, V1.8; the vendor's pages list only the categories Objects, Policies, Network, Device):
+XML API tab (item names VERIFIED, V1.8):
 
 | Item | Setting | Why |
 |---|---|---|
-| Objects > Addresses | Enable | Read, create, delete address objects |
-| Objects > Services | Enable | Read, create, delete service objects (resource ASSUMED, V1.3) |
-| Policies > Security Rules | Enable | Read, list, create, change, move, delete security rules |
-| Everything else | Disable | Not used |
+| `commit` | enable | The partial commit (`type=commit&action=partial`, naming the module's administrator) |
+| `op` | enable | The read of the running configuration (`show config running` with an xpath; decision D1), the job status and job list, system information, the V1.21 proof read |
+| `config`, `export`, `import`, `iot`, `log`, `report`, `user-id` | disable | Not used. `config` in particular is not needed: the module never sends `type=config` (decision D1); under this role it is refused with HTTP 403 "API Error: Type [config] not authorized for user role." (VERIFIED) |
 
-5. Device > Administrators > Add: the account, Administrator Type "Role Based", the profile above.
-6. Commit.
+REST API tab (item names VERIFIED, V1.8; each item takes enable, read-only or disable):
 
-## Warning: the Configuration feature widens the role
+| Item | Setting | Why |
+|---|---|---|
+| `objects/addresses` | enable | Read, create, delete address objects |
+| `objects/services` | enable | Read, create, delete service objects |
+| `policies/security-rules` | enable | Read, list, create, replace, move, delete security rules |
+| every other item (90 in all) | disable | Not used. NAT rules, zones and tags answered HTTP 403 under this role (VERIFIED) |
 
-The statement of work (1.6) fixes the XML API tab at "Commit and Operational Requests enabled, everything else disabled". The only documented call that reads the running configuration, as distinct from the candidate configuration, is `type=config&action=show`. If that call needs the XML API feature "Configuration", then:
+Web interface tab: everything `disable`. In particular `commit` > `commit-for-other-admins` must stay `disable` (it is in the lab role, lab-config.sanitized.xml): the module's partial commit names `commit_admin`, and with this item disabled the key cannot commit another person's changes even if the V1.21 proof were fooled (security item S-N2).
 
-- the role of the statement of work cannot pass the read-back of A.2.6, and
-- enabling "Configuration" also permits configuration changes through the XML API (the feature has Enable and Disable only, no read-only setting), which is more than the module needs.
+## What this role can read: everything
 
-Two ways out, to be settled in the lab (V1.4):
+`op` is not a narrow permission for reading (VERIFIED, device facts): with it alone the account can read the entire running configuration with `show config running` and no xpath, the password hashes of every administrator and the encrypted private keys included. For this role, least privilege means "cannot change the configuration except through the three REST items and a partial commit of its own changes"; it does not mean "cannot read it".
 
-1. An operational command that reads one rule from the running configuration (for example `show config running` with an xpath). It would need only "Operational Requests". It is in no vendor page read for this module. If it works, change `running_rule_query` in `assumptions.py` and set Configuration back to Disable.
-2. Accept "Configuration: Enable" and record the wider privilege as a known exposure of the account.
+**Treat the module's API key as an administrator secret** of the same weight as a full administrator's password: store it in the Client's secret store, never in a log, a ticket or a repository; rotate it on the same schedule; revoke it (set the account's password hash, which invalidates its key at once, device facts) when it may have leaked. The module redacts it from every log line and result (A.8), sends it only in the `X-PAN-KEY` header and never in a URL.
 
-## Least-privilege test (A.9.5, P11)
+## The second account of the lab
 
-The integration test `test_p11_authentication` signs in with a second account (`PANOS_LAB_LOW_USER`) whose role is the one above minus one privilege and expects `PERMISSION_DENIED`. Suggested removed privilege: "Policies > Security Rules" set to Read Only. Not run.
+The lab also holds `ep-fw-api-wide` (the same role plus XML `config`) for the account `ep-firewall-svc-wide`. It is not for the module. The acceptance suite uses its key as "a second administrator": it takes and releases locks, moves and edits rules of its own run, commits its own changes, and answers the V1.21 probe with its own key (to compare with the module's key).
+
+## Least-privilege check (A.9.5)
+
+The narrow role was measured with both keys on 2026-10-09 (device facts, `result-narrow.txt` and `result-wide.txt`): the reads the module uses succeed, `type=config` is refused. The suite's P11 checks a key that is not valid (`AUTH_FAILED`, no keygen) and an unknown account (`AUTH_FAILED` after one keygen). A role with one REST item lowered to read-only was not available as a third key; the class it produces (`PERMISSION_DENIED` by the table of 1.5) stays unproven on a device.
