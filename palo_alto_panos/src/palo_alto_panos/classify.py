@@ -136,9 +136,17 @@ BLOCKED_CODE = 13
 BLOCKED_PREFIX = (
     "This operation is blocked because of following changes by other administrators"
 )
-_BLOCKED_ADVICE = "to proceed with the operation"
+# The device's closing advice, skipped only when a line is exactly this
+# sentence (a rule name holds no comma, so no listed line can equal it).
+_BLOCKED_ADVICE = (
+    "to proceed with the operation, please select all of these administrators."
+)
+# A rule name may hold spaces and the words "modified by"; the greedy rule
+# part makes the match take the last " modified by <admin> in " of a line,
+# which is the device's own. An administrator name holds no space and is
+# at most 63 characters; a longer one leaves the line unparsed.
 _BLOCKED_LINE = re.compile(
-    r"^(?P<rule>.+?) modified by (?P<admin>[^ ]+) in (?P<location>.+)$"
+    r"^(?P<rule>.+) modified by (?P<admin>[^ ]{1,63}) in (?P<location>.+)$"
 )
 # The parser joins the `msg` and `line` elements with "; "; the device may
 # also put the lines into one element, separated by line breaks.
@@ -171,23 +179,39 @@ class BlockedCommit:
         named = [change.admin for change in self.changes if change.admin]
         return tuple(dict.fromkeys(named))
 
-    def describe(self) -> str:
-        """Return the detail text: the administrators and the rule names."""
+    @property
+    def complete(self) -> bool:
+        """Tell whether the device listed changes and every line parsed."""
+        return bool(self.changes) and all(c.admin for c in self.changes)
+
+    def summary(self) -> str:
+        """Return the head of the detail: the refusal and the administrators."""
+        admins = ", ".join(self.administrators) or "not named"
+        return (
+            "the partial commit is blocked by uncommitted changes of other "
+            f"administrators ({admins})"
+        )
+
+    def listing(self) -> str:
+        """Return the changes the device listed, each as it was read.
+
+        The rule name is written as it came, never through `repr`, so that
+        the redaction of the result sees a secret in its own spelling.
+        """
         parts: List[str] = []
         for change in self.changes:
             if change.admin is None:
                 parts.append(f"unparsed line: {change.raw}")
             else:
                 parts.append(
-                    f"rule {change.rule!r} modified by {change.admin}"
+                    f"rule '{change.rule}' modified by {change.admin}"
                     f" in {change.location}"
                 )
-        admins = ", ".join(self.administrators) or "not named"
-        listed = "; ".join(parts) or "no change listed"
-        return (
-            "the partial commit is blocked by uncommitted changes of other "
-            f"administrators ({admins}): {listed}"
-        )
+        return "; ".join(parts) or "no change listed"
+
+    def describe(self) -> str:
+        """Return the detail text: the administrators and the rule names."""
+        return f"{self.summary()}: {self.listing()}"
 
 
 def parse_blocked_commit(code: Optional[str], text: str) -> Optional[BlockedCommit]:
@@ -195,8 +219,9 @@ def parse_blocked_commit(code: Optional[str], text: str) -> Optional[BlockedComm
 
     Returns None unless the XML code is 13 and the text begins with
     `BLOCKED_PREFIX`. Every line after the prefix other than the device's
-    advice ("To proceed with the operation ...") becomes one
-    `BlockingChange`; a line that does not parse keeps only its raw text.
+    advice (exactly "To proceed with the operation, please select all of
+    these administrators.") becomes one `BlockingChange`; a line that does
+    not parse keeps only its raw text.
     """
     if _as_int(code) != BLOCKED_CODE:
         return None
@@ -207,7 +232,7 @@ def parse_blocked_commit(code: Optional[str], text: str) -> Optional[BlockedComm
     changes: List[BlockingChange] = []
     for piece in _BLOCKED_SPLIT.split(tail):
         line = piece.strip()
-        if not line or line.lower().startswith(_BLOCKED_ADVICE):
+        if not line or line.lower() == _BLOCKED_ADVICE:
             continue
         found = _BLOCKED_LINE.match(line)
         if found is None:
@@ -422,12 +447,14 @@ def classify_xml(
     code = _as_int(xml_code)
     if code in (16, 22):
         return _failed(AUTH_FAILED, http_status, xml_code, detail, stale_key=True)
-    if is_lock_text(text):
-        return _failed(LOCKED, http_status, xml_code, detail)
+    # The blocked commit first: its text lists other administrators' rule
+    # names, which may hold a word of the lock markers (round 3, C4).
     blocked = parse_blocked_commit(xml_code, text)
     if blocked is not None:
         failed = _failed(BLOCKED_BY_OTHER_ADMIN, http_status, xml_code, detail)
         return replace(failed, blocked=blocked)
+    if is_lock_text(text):
+        return _failed(LOCKED, http_status, xml_code, detail)
     if code == 403 or http_status == 403:
         lowered = text.lower()
         if ROLE_REFUSAL_MARKER in lowered:
