@@ -15,7 +15,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from dataclasses import dataclass
-from typing import Any, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import AbstractSet, Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from urllib.parse import urlsplit
 
 from . import assumptions
@@ -472,3 +472,804 @@ def text_field(entry: Any, key: str) -> Optional[str]:
         if isinstance(value, str):
             return value
     return None
+
+
+# ---------------------------------------------------------------------------
+# Validation of the payloads (A.6) and the plan of objects and rules
+# ---------------------------------------------------------------------------
+
+# The largest ttl_seconds accepted; far beyond any lifetime the Rules Engine
+# sets, and small enough to format.
+MAX_TTL_SECONDS = 10**15
+OBJECT_DESCRIPTION = "EP managed"
+BLOCK_PAYLOAD_KEYS = frozenset(
+    {
+        "schema_version",
+        "request_id",
+        "rule_name",
+        "action",
+        "source",
+        "destination",
+        "service",
+        "ttl_seconds",
+        "comment",
+        "tags",
+        "activate",
+    }
+)
+PROVIDER_PAYLOAD_KEYS = (BLOCK_PAYLOAD_KEYS - {"source"}) | {
+    "exempt_sources",
+    "pass_rule_name",
+}
+ADDRESS_SPEC_KEYS = frozenset({"kind", "value", "object_name"})
+SERVICE_SPEC_KEYS = frozenset({"protocol", "port", "object_name"})
+_FQDN_LABEL = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+
+# Object kinds: the path tail under `object/` and the type a reference names.
+KIND_HOST = "hosts"
+KIND_NETWORK = "networks"
+KIND_FQDN = "fqdns"
+KIND_PORT = assumptions.PORT_OBJECT_PATH.split("/", 1)[1]
+OBJECT_TYPES = {
+    KIND_HOST: assumptions.OBJECT_TYPE_HOST,
+    KIND_NETWORK: assumptions.OBJECT_TYPE_NETWORK,
+    KIND_FQDN: assumptions.OBJECT_TYPE_FQDN,
+    KIND_PORT: assumptions.PORT_OBJECT_TYPE,
+}
+
+# Match fields of an access rule beyond networks, ports and zones that
+# narrow it (A.2.14): a rule that holds any of them matches less than the
+# module's rule. The module never writes them.
+NARROWING_KEYS = (
+    "applications",
+    "urls",
+    "users",
+    "vlanTags",
+    "sourcePorts",
+    "sourceSecurityGroupTags",
+    "destinationSecurityGroupTags",
+    "sourceDynamicObjects",
+    "destinationDynamicObjects",
+    "timeRangeObjects",
+)
+
+
+@dataclass(frozen=True)
+class ObjectSpec:
+    """One object a payload asks for: its kind, name and value fields."""
+
+    kind: str
+    name: str
+    value: str
+    dns_resolution: Optional[str] = None
+    protocol: Optional[str] = None
+
+    def body(self) -> Dict[str, Any]:
+        """Return the body of the create request (fact sheet 3, V2.3)."""
+        body: Dict[str, Any] = {
+            "name": self.name,
+            "type": OBJECT_TYPES[self.kind],
+            "description": OBJECT_DESCRIPTION,
+        }
+        if self.kind == KIND_PORT:
+            body[assumptions.PORT_PROTOCOL_KEY] = self.protocol
+            body[assumptions.PORT_PORT_KEY] = self.value
+        else:
+            body["value"] = self.value
+        if self.kind == KIND_NETWORK:
+            body["overridable"] = False
+        if self.kind == KIND_FQDN:
+            body["dnsResolution"] = self.dns_resolution
+        return body
+
+
+@dataclass(frozen=True)
+class RulePlan:
+    """One access rule a payload asks for, before its objects have ids."""
+
+    name: str
+    action: str
+    sources: Tuple[ObjectSpec, ...]
+    destination: ObjectSpec
+    service: ObjectSpec
+    comment: str
+
+
+@dataclass(frozen=True)
+class BlockPlan:
+    """What an `apply_block_rule` payload asks for (A.6)."""
+
+    request_id: str
+    rule: RulePlan
+    objects: Tuple[ObjectSpec, ...]
+    activate: bool
+
+
+@dataclass(frozen=True)
+class ProviderPlan:
+    """What an `apply_provider_block` payload asks for (A.4.7)."""
+
+    request_id: str
+    deny: RulePlan
+    allow: Optional[RulePlan]
+    pass_rule_name: str
+    objects: Tuple[ObjectSpec, ...]
+    activate: bool
+
+
+def _no_unknown(raw: Mapping[str, Any], allowed: AbstractSet[str], what: str) -> None:
+    """Refuse a field of a payload object that A.6 does not define (A.7)."""
+    unknown = sorted(f"{what}.{key}" for key in raw if key not in allowed)
+    if unknown:
+        raise ValidationFailure(f"unknown payload field: {', '.join(unknown)}")
+
+
+def _object_name(value: Any, what: str, prefix: str) -> str:
+    """Require an object name: V2.1 and fact sheet 3 (no space, no ';')."""
+    return check_name(value, what, prefix, assumptions.OBJECT_NAME_MAX_LENGTH)
+
+
+def _host_value(value: Any, what: str) -> str:
+    """Require one IPv4 or IPv6 host address and return it as given."""
+    if not isinstance(value, str):
+        raise ValidationFailure(f"{what} must be a string")
+    try:
+        ipaddress.ip_address(value)
+    except ValueError as error:
+        raise ValidationFailure(f"{what} is not one IPv4 or IPv6 address") from error
+    return value
+
+
+def _fqdn_value(value: Any) -> str:
+    """Require a host name the Management Center takes (fact sheet 3).
+
+    Letters, digits and hyphens between the dots, each label beginning and
+    ending with a letter or digit. The module never resolves the name.
+    """
+    if not isinstance(value, str) or not value or len(value) > 253:
+        raise ValidationFailure("destination.value is not a host name")
+    if _is_ip(value) or not all(
+        _FQDN_LABEL.fullmatch(part) for part in value.split(".")
+    ):
+        raise ValidationFailure("destination.value is not a host name")
+    return value
+
+
+def _cidr_value(value: Any) -> str:
+    """Require a network in prefix notation and return it as given."""
+    if not isinstance(value, str) or "/" not in value:
+        raise ValidationFailure("destination.value is not a network with a prefix")
+    try:
+        ipaddress.ip_network(value, strict=False)
+    except ValueError as error:
+        raise ValidationFailure("destination.value is not a valid network") from error
+    return value
+
+
+def _address_spec(
+    raw: Any, what: str, settings: Settings, kinds: Sequence[str]
+) -> ObjectSpec:
+    """Turn a source or destination of the payload into an object (2.2)."""
+    if not isinstance(raw, Mapping):
+        raise ValidationFailure(f"{what} must be an object")
+    _no_unknown(raw, ADDRESS_SPEC_KEYS, what)
+    kind = raw.get("kind")
+    if kind not in kinds:
+        raise ValidationFailure(f"{what}.kind must be one of: {', '.join(kinds)}")
+    name = _object_name(raw.get("object_name"), f"{what}.object_name", settings.prefix)
+    if kind == "fqdn":
+        return ObjectSpec(
+            KIND_FQDN,
+            name,
+            _fqdn_value(raw.get("value")),
+            dns_resolution=settings.dns_resolution,
+        )
+    if kind == "cidr":
+        return ObjectSpec(KIND_NETWORK, name, _cidr_value(raw.get("value")))
+    return ObjectSpec(KIND_HOST, name, _host_value(raw.get("value"), f"{what}.value"))
+
+
+def _service_spec(raw: Any, prefix: str) -> ObjectSpec:
+    """Turn the service of the payload into a port object (V2.3)."""
+    if not isinstance(raw, Mapping):
+        raise ValidationFailure("service must be an object")
+    _no_unknown(raw, SERVICE_SPEC_KEYS, "service")
+    protocol = raw.get("protocol")
+    if protocol not in assumptions.PORT_PROTOCOL_VALUES:
+        raise ValidationFailure("service.protocol must be tcp or udp")
+    port = raw.get("port")
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ValidationFailure("service.port must be an integer from 1 to 65535")
+    name = _object_name(raw.get("object_name"), "service.object_name", prefix)
+    return ObjectSpec(
+        KIND_PORT,
+        name,
+        str(port),
+        protocol=assumptions.PORT_PROTOCOL_VALUES[str(protocol)],
+    )
+
+
+def _comment(payload: Mapping[str, Any]) -> str:
+    """Build the rule comment from the comment and the lifetime note.
+
+    `ttl_seconds` is carried into the comment for the reader and is not
+    acted on (A.2.9). A comment over the limit is refused, never cut (A.6).
+    """
+    comment = payload.get("comment")
+    if not isinstance(comment, str) or _CONTROL.search(comment):
+        raise ValidationFailure("comment must be a string without control characters")
+    ttl = payload.get("ttl_seconds")
+    if ttl is not None:
+        if isinstance(ttl, bool) or not isinstance(ttl, int) or ttl < 0:
+            raise ValidationFailure("ttl_seconds must be null or a whole number")
+        if ttl > MAX_TTL_SECONDS:
+            raise ValidationFailure("ttl_seconds is out of range")
+        comment = f"{comment} ttl={ttl}s".strip()
+    if len(comment) > assumptions.COMMENT_MAX_LENGTH:
+        limit = assumptions.COMMENT_MAX_LENGTH
+        raise ValidationFailure(f"comment is longer than {limit} characters")
+    return comment
+
+
+def _common(
+    payload: Any, settings: Settings, allowed: AbstractSet[str]
+) -> Tuple[str, str, ObjectSpec, ObjectSpec, str, bool]:
+    """Validate the fields the two payloads share.
+
+    Returns the request id, the rule name, the destination object, the
+    port object, the comment and the activate flag.
+    """
+    if not isinstance(payload, Mapping):
+        raise ValidationFailure("the payload must be an object")
+    unknown = sorted(str(key) for key in payload if key not in allowed)
+    if unknown:
+        raise ValidationFailure(f"unknown payload field: {', '.join(unknown)}")
+    if payload.get("schema_version") != "1.0":
+        raise ValidationFailure("schema_version must be 1.0")
+    request_id = peek_request_id(payload)
+    if request_id is None:
+        raise ValidationFailure("request_id must be a non-empty string")
+    if payload.get("action") != "block":
+        raise ValidationFailure("action must be block")
+    rule_name = check_name(
+        payload.get("rule_name"),
+        "rule_name",
+        settings.prefix,
+        assumptions.RULE_NAME_MAX_LENGTH,
+    )
+    destination = _address_spec(
+        payload.get("destination"), "destination", settings, ("fqdn", "ip", "cidr")
+    )
+    service = _service_spec(payload.get("service"), settings.prefix)
+    tags = payload.get("tags", [])
+    if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+        raise ValidationFailure("tags must be a list of strings")
+    activate = payload.get("activate")
+    if not isinstance(activate, bool):
+        raise ValidationFailure("activate must be true or false")
+    if activate and settings.deploy_policy == DEPLOY_STAGE_ONLY:
+        # A.2.5 forbids success with `staged` when activate is true, and
+        # stage_only never deploys (sow-findings F3).
+        raise ValidationFailure(
+            "activate true cannot be met under vendor_options.deploy_policy stage_only"
+        )
+    return request_id, rule_name, destination, service, _comment(payload), activate
+
+
+def _distinct(names: Sequence[str]) -> None:
+    """Refuse a payload that gives one name to two different things."""
+    if len(set(names)) != len(names):
+        raise ValidationFailure("the payload uses one name for two things")
+
+
+def plan_block(payload: Any, settings: Settings) -> BlockPlan:
+    """Validate an `apply_block_rule` payload (A.6) and plan its objects.
+
+    Raises:
+        ValidationFailure: with the reason; nothing has been sent.
+    """
+    request_id, rule_name, destination, service, comment, activate = _common(
+        payload, settings, BLOCK_PAYLOAD_KEYS
+    )
+    source = _address_spec(payload.get("source"), "source", settings, ("ip",))
+    _distinct([source.name, destination.name, service.name, rule_name])
+    rule = RulePlan(
+        rule_name, assumptions.ACTION_BLOCK, (source,), destination, service, comment
+    )
+    return BlockPlan(request_id, rule, (source, destination, service), activate)
+
+
+def plan_provider_block(payload: Any, settings: Settings) -> ProviderPlan:
+    """Validate an `apply_provider_block` payload (A.4.7) and plan it.
+
+    The deny rule has no source restriction; the pass rule (action ALLOW)
+    holds the exempt sources. An empty exempt list means the deny rule
+    alone.
+    """
+    request_id, rule_name, destination, service, comment, activate = _common(
+        payload, settings, PROVIDER_PAYLOAD_KEYS
+    )
+    pass_name = check_name(
+        payload.get("pass_rule_name"),
+        "pass_rule_name",
+        settings.prefix,
+        assumptions.RULE_NAME_MAX_LENGTH,
+    )
+    raw = payload.get("exempt_sources")
+    if not isinstance(raw, list):
+        raise ValidationFailure("exempt_sources must be a list")
+    if len(raw) > 100:
+        raise ValidationFailure("exempt_sources holds more than 100 entries")
+    exempt = tuple(
+        _address_spec(item, f"exempt_sources[{n}]", settings, ("ip",))
+        for n, item in enumerate(raw)
+    )
+    _distinct(
+        [rule_name, pass_name, destination.name, service.name]
+        + [spec.name for spec in exempt]
+    )
+    deny = RulePlan(
+        rule_name, assumptions.ACTION_BLOCK, (), destination, service, comment
+    )
+    allow = (
+        RulePlan(
+            pass_name, assumptions.ACTION_ALLOW, exempt, destination, service, comment
+        )
+        if exempt
+        else None
+    )
+    objects = exempt + (destination, service)
+    return ProviderPlan(request_id, deny, allow, pass_name, objects, activate)
+
+
+# ---------------------------------------------------------------------------
+# Requests of objects and rules (section 2.3)
+# ---------------------------------------------------------------------------
+
+
+def object_lookup(domain: str, kind: str, name: str) -> HttpRequest:
+    """Build the filtered list read of objects of one kind (V2.4).
+
+    The filter narrows the answer; the module compares the names itself and
+    never takes an empty answer for proof of absence.
+    """
+    return list_page(
+        domain,
+        f"object/{kind}",
+        0,
+        expanded=False,
+        extra=(("filter", assumptions.OBJECT_NAME_FILTER.format(name=name)),),
+    )
+
+
+def create_object(domain: str, spec: ObjectSpec) -> HttpRequest:
+    """Build the create request of one object; never repeated blindly.
+
+    A create whose first copy may have arrived is not repeated: a second
+    copy would meet "already exists" and read as a conflict.
+    """
+    return HttpRequest(
+        "POST",
+        config_path(domain, f"object/{spec.kind}"),
+        json_body=spec.body(),
+        retry_ambiguous=False,
+        label=f"create {spec.kind}",
+    )
+
+
+def delete_object(domain: str, kind: str, object_id: str) -> HttpRequest:
+    """Build the delete request of one object by id."""
+    return HttpRequest(
+        "DELETE",
+        config_path(domain, f"object/{kind}", object_id),
+        label=f"delete {kind}",
+    )
+
+
+def rules_resource(policy_id: str) -> str:
+    """Return the rule list resource of a policy."""
+    return f"{POLICIES_PATH}/{policy_id}/accessrules"
+
+
+def reference(spec: ObjectSpec, object_id: str) -> Dict[str, str]:
+    """Return the reference of an object inside a rule (fact sheet 4)."""
+    return {"id": object_id, "name": spec.name, "type": OBJECT_TYPES[spec.kind]}
+
+
+def rule_body(
+    plan: RulePlan,
+    ids: Mapping[str, str],
+    zones: Tuple[Sequence[Dict[str, str]], Sequence[Dict[str, str]]],
+    *,
+    with_comment: bool = True,
+) -> Dict[str, Any]:
+    """Return the body of an access rule (section 2.4, V2.2).
+
+    `ids` maps each object name to its id. A deny rule of a provider block
+    has no source restriction: `sourceNetworks` is left out. The comment
+    goes into `newComments` on a create only; a change would add it again.
+    """
+    body: Dict[str, Any] = {
+        "type": assumptions.RULE_TYPE,
+        "name": plan.name,
+        "action": plan.action,
+        "enabled": True,
+        "destinationNetworks": {
+            "objects": [reference(plan.destination, ids[plan.destination.name])]
+        },
+        "destinationPorts": {
+            "objects": [reference(plan.service, ids[plan.service.name])]
+        },
+        "logBegin": assumptions.LOG_BEGIN,
+        "logEnd": assumptions.LOG_END,
+        "sendEventsToFMC": assumptions.SEND_EVENTS_TO_FMC,
+    }
+    if plan.sources:
+        body["sourceNetworks"] = {
+            "objects": [reference(spec, ids[spec.name]) for spec in plan.sources]
+        }
+    if zones[0]:
+        body["sourceZones"] = {"objects": list(zones[0])}
+    if zones[1]:
+        body["destinationZones"] = {"objects": list(zones[1])}
+    if with_comment and plan.comment:
+        body["newComments"] = [plan.comment]
+    return body
+
+
+def create_rule(
+    domain: str, policy_id: str, body: Dict[str, Any], placement: Pairs
+) -> HttpRequest:
+    """Build the create request of a rule with its placement (2.2)."""
+    return HttpRequest(
+        "POST",
+        config_path(domain, rules_resource(policy_id)),
+        query=placement,
+        json_body=body,
+        retry_ambiguous=False,
+        label="create rule",
+    )
+
+
+def change_rule(
+    domain: str, policy_id: str, rule_id: str, body: Dict[str, Any]
+) -> HttpRequest:
+    """Build the change request of a rule (the pass rule of 2.2)."""
+    changed = dict(body)
+    changed["id"] = rule_id
+    return HttpRequest(
+        "PUT",
+        config_path(domain, rules_resource(policy_id), rule_id),
+        json_body=changed,
+        label="change rule",
+    )
+
+
+def delete_rule(domain: str, policy_id: str, rule_id: str) -> HttpRequest:
+    """Build the delete request of a rule by id."""
+    return HttpRequest(
+        "DELETE",
+        config_path(domain, rules_resource(policy_id), rule_id),
+        label="delete rule",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Reading objects and rules
+# ---------------------------------------------------------------------------
+
+
+def object_differences(spec: ObjectSpec, entry: Any) -> List[str]:
+    """Return the fields in which an object read differs from the plan.
+
+    Two values that mean the same address are the same value (A.6): a host
+    address with and without its host mask, and two spellings of one
+    network.
+    """
+    if not isinstance(entry, dict):
+        return ["entry"]
+    differing: List[str] = []
+    if entry.get("type") != OBJECT_TYPES[spec.kind]:
+        differing.append("type")
+    if spec.kind == KIND_PORT:
+        protocol = str(entry.get(assumptions.PORT_PROTOCOL_KEY, "")).upper()
+        if protocol != spec.protocol:
+            differing.append("protocol")
+        if str(entry.get(assumptions.PORT_PORT_KEY, "")) != spec.value:
+            differing.append("port")
+        return differing
+    value = entry.get("value")
+    if not isinstance(value, str) or not _same_value(spec, value):
+        differing.append("value")
+    if spec.kind == KIND_FQDN and entry.get("dnsResolution") != spec.dns_resolution:
+        differing.append("dnsResolution")
+    return differing
+
+
+def _same_value(spec: ObjectSpec, value: str) -> bool:
+    """Tell whether an object value read means the planned value."""
+    if spec.kind == KIND_FQDN:
+        return value.lower().rstrip(".") == spec.value.lower()
+    try:
+        return ipaddress.ip_network(value, strict=False) == ipaddress.ip_network(
+            spec.value, strict=False
+        )
+    except ValueError:
+        return False
+
+
+@dataclass(frozen=True)
+class RuleView:
+    """An access rule as read, in the terms the module compares.
+
+    The network and port lists hold object names, and `literal:<value>`
+    for a literal. `narrowing` names the match fields the rule holds beyond
+    networks, ports and zones (A.2.14).
+    """
+
+    rule_id: str
+    name: str
+    action: str
+    enabled: bool
+    sources: Tuple[str, ...]
+    destinations: Tuple[str, ...]
+    ports: Tuple[str, ...]
+    source_zones: Tuple[str, ...]
+    destination_zones: Tuple[str, ...]
+    narrowing: Tuple[str, ...]
+    index: Optional[int]
+    category: Optional[str]
+
+
+def _members(entry: Mapping[str, Any], key: str) -> Tuple[str, ...]:
+    """Return the object names and literals of a match field, sorted."""
+    raw = entry.get(key)
+    if not isinstance(raw, dict):
+        return ()
+    found: List[str] = []
+    for ref in raw.get("objects") or []:
+        name = entry_name(ref)
+        found.append(name if name is not None else "object:unnamed")
+    for literal in raw.get("literals") or []:
+        value = literal.get("value") if isinstance(literal, dict) else None
+        found.append(f"literal:{value}")
+    return tuple(sorted(found))
+
+
+def rule_view(entry: Any) -> Optional[RuleView]:
+    """Read a rule entry of a list; None when it lacks a name or an id."""
+    name = entry_name(entry)
+    rule_id = entry_id(entry)
+    if name is None or rule_id is None or not isinstance(entry, dict):
+        return None
+    metadata = entry.get("metadata")
+    metadata = metadata if isinstance(metadata, dict) else {}
+    index = metadata.get("ruleIndex")
+    category = metadata.get("category")
+    narrowing = tuple(
+        key for key in NARROWING_KEYS if entry.get(key) not in (None, {}, [], "")
+    )
+    return RuleView(
+        rule_id=rule_id,
+        name=name,
+        action=str(entry.get("action", "")),
+        enabled=entry.get("enabled", True) is True,
+        sources=_members(entry, "sourceNetworks"),
+        destinations=_members(entry, "destinationNetworks"),
+        ports=_members(entry, "destinationPorts"),
+        source_zones=_members(entry, "sourceZones"),
+        destination_zones=_members(entry, "destinationZones"),
+        narrowing=narrowing,
+        index=index if isinstance(index, int) and not isinstance(index, bool) else None,
+        category=category if isinstance(category, str) else None,
+    )
+
+
+def expected_view(plan: RulePlan, settings: Settings) -> RuleView:
+    """Return the view of the rule the module writes for a plan."""
+    return RuleView(
+        rule_id="",
+        name=plan.name,
+        action=plan.action,
+        enabled=True,
+        sources=tuple(sorted(spec.name for spec in plan.sources)),
+        destinations=(plan.destination.name,),
+        ports=(plan.service.name,),
+        source_zones=tuple(sorted(settings.source_zones)),
+        destination_zones=tuple(sorted(settings.destination_zones)),
+        narrowing=(),
+        index=None,
+        category=None,
+    )
+
+
+_COMPARED = (
+    "action",
+    "enabled",
+    "sources",
+    "destinations",
+    "ports",
+    "source_zones",
+    "destination_zones",
+    "narrowing",
+)
+
+
+def rule_differences(expected: RuleView, found: RuleView) -> List[str]:
+    """Return the match fields in which a rule differs (A.2.14)."""
+    return [key for key in _COMPARED if getattr(expected, key) != getattr(found, key)]
+
+
+def rule_views(entries: Sequence[Any]) -> List[RuleView]:
+    """Read every rule of a list, in its order; an unreadable one is a fault."""
+    views: List[RuleView] = []
+    for entry in entries:
+        view = rule_view(entry)
+        if view is None:
+            raise ValueError("a rule of the list has no name or no id")
+        views.append(view)
+    return views
+
+
+@dataclass(frozen=True)
+class Traffic:
+    """The traffic a block rule drops, for the position check (A.2.14)."""
+
+    source: Optional[str]
+    destination: ObjectSpec
+    source_object: Optional[str]
+    source_zones: Tuple[str, ...]
+    destination_zones: Tuple[str, ...]
+
+
+def traffic_of(plan: RulePlan, settings: Settings) -> Traffic:
+    """Return the traffic of a deny rule (no source for a provider block)."""
+    source = plan.sources[0] if plan.sources else None
+    return Traffic(
+        source=source.value if source is not None else None,
+        destination=plan.destination,
+        source_object=source.name if source is not None else None,
+        source_zones=tuple(settings.source_zones),
+        destination_zones=tuple(settings.destination_zones),
+    )
+
+
+def _literal_networks(members: Tuple[str, ...]) -> Optional[List[Any]]:
+    """Return the networks of a field made only of IP literals, else None."""
+    networks: List[Any] = []
+    for member in members:
+        if not member.startswith("literal:"):
+            return None
+        try:
+            networks.append(ipaddress.ip_network(member[8:], strict=False))
+        except ValueError:
+            return None
+    return networks
+
+
+def _excludes(members: Tuple[str, ...], value: Optional[str]) -> bool:
+    """Tell whether a network field provably does not match an address.
+
+    Only a field made entirely of IP literals can be shown not to match;
+    an object the module cannot resolve counts as a possible match.
+    """
+    if not members or value is None:
+        return False
+    networks = _literal_networks(members)
+    if networks is None:
+        return False
+    try:
+        target = ipaddress.ip_network(value, strict=False)
+    except ValueError:
+        return False
+    return not any(
+        net.version == target.version and net.overlaps(target) for net in networks
+    )
+
+
+def _zones_exclude(theirs: Tuple[str, ...], ours: Tuple[str, ...]) -> bool:
+    """Tell whether a rule's zones exclude the block's zones.
+
+    A rule restricted to zones excludes the block only when the block is
+    restricted too and shares none of them.
+    """
+    return bool(theirs) and bool(ours) and not set(theirs) & set(ours)
+
+
+def may_pass_same_traffic(rule: RuleView, traffic: Traffic) -> bool:
+    """Tell whether a rule above may let the block's traffic pass (A.2.14).
+
+    It may, when it is enabled, its action passes traffic (ALLOW, TRUST),
+    and none of its fields can be shown not to match: zones that exclude
+    the block's, or source or destination fields made only of IP literals
+    that miss the block's addresses. The destination of an FQDN block
+    cannot be excluded by address.
+    """
+    if not rule.enabled or rule.action not in assumptions.ACTIONS_THAT_PASS:
+        return False
+    if _zones_exclude(rule.source_zones, traffic.source_zones):
+        return False
+    if _zones_exclude(rule.destination_zones, traffic.destination_zones):
+        return False
+    if _excludes(rule.sources, traffic.source):
+        return False
+    if traffic.destination.kind != KIND_FQDN and _excludes(
+        rule.destinations, traffic.destination.value
+    ):
+        return False
+    return True
+
+
+def blocker_above(
+    order: Sequence[RuleView], name: str, traffic: Traffic, exempt: Optional[str]
+) -> Optional[str]:
+    """Return the first rule above `name` that may pass its traffic, or None.
+
+    `exempt` is the pass rule of a provider block, accepted only directly
+    above its deny rule. A rule not in the order is reported as missing.
+    """
+    names = [rule.name for rule in order]
+    if name not in names:
+        return f"(rule {name} is not in the rule order)"
+    index = names.index(name)
+    for position, rule in enumerate(order[:index]):
+        if rule.name == exempt and position == index - 1:
+            continue
+        if may_pass_same_traffic(rule, traffic):
+            return rule.name
+    return None
+
+
+def managed(views: Sequence[RuleView], prefix: str) -> List[RuleView]:
+    """Return the rules whose name begins with the managed prefix."""
+    return [view for view in views if view.name.startswith(prefix)]
+
+
+# ---------------------------------------------------------------------------
+# Deployment (section 2.3, fact sheet 5)
+# ---------------------------------------------------------------------------
+
+# The longest deployment note the vendor accepts (fact sheet 5).
+_NOTE_LIMIT = 512
+_TASK_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+
+
+def deploy_request(
+    domain: str, version: str, devices: Sequence[str], note: str
+) -> HttpRequest:
+    """Build the deployment request; never forced, never repeated blindly.
+
+    `forceDeploy` and `ignoreWarning` are always false (2.5); the request is
+    not repeated when its first copy may have arrived, since a second copy
+    could start a second deployment.
+    """
+    body: Dict[str, Any] = {
+        "type": "DeploymentRequest",
+        "version": version,
+        "forceDeploy": False,
+        "ignoreWarning": False,
+        "deviceList": list(devices),
+        "deploymentNote": f"EP {note}"[:_NOTE_LIMIT],
+    }
+    return HttpRequest(
+        "POST",
+        config_path(domain, DEPLOY_PATH),
+        json_body=body,
+        retry_ambiguous=False,
+        label="deploy",
+    )
+
+
+def task_id(body: Any) -> Optional[str]:
+    """Return the task id of a deployment answer (`metadata.task.id`)."""
+    metadata = body.get("metadata") if isinstance(body, dict) else None
+    task = metadata.get("task") if isinstance(metadata, dict) else None
+    value = task.get("id") if isinstance(task, dict) else None
+    if isinstance(value, str) and _TASK_ID.fullmatch(value):
+        return value
+    return None
+
+
+def task_request(domain: str, task: str) -> HttpRequest:
+    """Build the read of one deployment task."""
+    return HttpRequest("GET", config_path(domain, TASK_PATH, task), label="read task")
