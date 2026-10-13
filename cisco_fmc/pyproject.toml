@@ -3,7 +3,7 @@
 # requirements-dev.txt next to this file (A.3).
 
 [tool.pytest.ini_options]
-pythonpath = ["src", "tests"]
+pythonpath = ["src", "tests", "tests/acceptance"]
 testpaths = ["tests"]
 addopts = "--strict-markers -m 'not lab'"
 markers = [
