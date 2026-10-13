@@ -41,7 +41,8 @@ def test_rule_result_has_the_fields_of_a7_in_order() -> None:
     """A.7: the sample's keys, `observed` and `retry_after_seconds` included.
 
     `committed_for_others` is the field blocked_commit_policy adds
-    (decided by the Client on 2026-10-12).
+    (decided by the Client on 2026-10-12); `may_include_unlisted` goes with
+    it (decided by the owner on round-3 findings S7 and C2 part B).
     """
     assert _fields(RuleResult) == [
         "request_id",
@@ -59,6 +60,7 @@ def test_rule_result_has_the_fields_of_a7_in_order() -> None:
         "retry_after_seconds",
         "vendor_response",
         "committed_for_others",
+        "may_include_unlisted",
     ]
     assert contract.STATE_IN_FORCE_UNPROVEN == "in_force_unproven"
 

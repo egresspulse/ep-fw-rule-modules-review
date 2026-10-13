@@ -117,6 +117,7 @@ def test_s1_an_oversized_administrator_name_withholds_the_full_commit() -> None:
     assert (result.state, result.error_class) == ("failed", "BLOCKED_BY_OTHER_ADMIN")
     assert full_commits(fw) == 0
     assert result.committed_for_others is None
+    assert result.may_include_unlisted is None
     assert len(result.error_detail or "") <= 1024
 
 
@@ -133,6 +134,7 @@ def test_s2_a_hostile_rule_name_names_the_real_administrator(name: str) -> None:
     result = adapter_with(fw).apply_block_rule(context(**CONSENT), block_payload())
     assert result.state == "enforced"
     assert result.committed_for_others == [OTHER_ADMIN]
+    assert result.may_include_unlisted is True
 
 
 # --- S3 / C2: no full commit for a list that cannot be read whole --------------
@@ -236,6 +238,7 @@ def test_s6_c3_a_full_commit_of_unknown_fate_names_the_administrators() -> None:
     result = adapter_with(fw).apply_block_rule(context(**CONSENT), block_payload())
     assert result.retry_after_seconds is not None
     assert result.committed_for_others == [OTHER_ADMIN]
+    assert result.may_include_unlisted is True
     assert f"may also have committed the changes of: {OTHER_ADMIN}" in (
         result.error_detail or ""
     )
@@ -252,6 +255,7 @@ def test_s6_a_full_commit_with_nothing_to_commit_names_nobody() -> None:
     fw.fail(full_commit, nothing, times=1)
     result = adapter_with(fw).apply_block_rule(context(**CONSENT), block_payload())
     assert result.committed_for_others is None
+    assert result.may_include_unlisted is None
 
 
 # --- S8: what an earlier call left staged is named --------------------------------
@@ -291,6 +295,7 @@ def test_s9_a_refused_full_commit_is_not_reported_as_missing_consent() -> None:
     assert "without vendor_options.blocked_commit_consent" not in detail
     assert "the full commit was refused too" in detail
     assert result.committed_for_others is None
+    assert result.may_include_unlisted is None
 
 
 # --- C4: a lock word in a listed rule name ----------------------------------------

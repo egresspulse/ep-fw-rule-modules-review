@@ -233,8 +233,9 @@ class _Call:
     keep_staged: bool = False
     # The names the last commit request was sent for (OD-COMMIT-UNKNOWN).
     committing: Tuple[str, ...] = ()
-    # The administrators whose changes a full commit took along
-    # (blocked_commit_policy full_commit_with_consent).
+    # The administrators the device named in its refusal, once a full commit
+    # may have run (blocked_commit_policy full_commit_with_consent); the full
+    # commit takes every pending change along, listed or not.
     committed_for_others: Optional[List[str]] = None
     undo: List[_Undo] = field(default_factory=list)
     last: VendorResponse = field(default_factory=VendorResponse)
@@ -1000,6 +1001,7 @@ class PaloAltoPanosAdapter:
             vendor_response=call.last,
             observed=call.observed,
             committed_for_others=call.committed_for_others,
+            may_include_unlisted=_unlisted(call),
         )
 
     def _done(
@@ -1024,6 +1026,7 @@ class PaloAltoPanosAdapter:
             vendor_response=call.last,
             observed=call.observed,
             committed_for_others=call.committed_for_others,
+            may_include_unlisted=_unlisted(call),
         )
 
     def _undo_all(self, call: _Call) -> List[str]:
@@ -1639,13 +1642,16 @@ class PaloAltoPanosAdapter:
         return job
 
     def _full_commit(self, call: _Call, blocked: BlockedCommit) -> Optional[str]:
-        """Send the full commit for the administrators the device listed.
+        """Send the full commit: every pending change on the device.
 
-        `committed_for_others` names them, redacted and cut (A.8, OD-SIZE),
-        once the full commit may have run: accepted, or of unknown fate
-        (the detail then says whose changes it may have taken along). It is
-        null after a refusal, after "There are no changes to commit." and
-        after a failed job (round 3, S1, S6, C3).
+        The consent covers all pending changes, listed or not (decided by
+        the owner on round-3 findings S7 and C2 part B).
+        `committed_for_others` names the administrators the device listed,
+        redacted and cut (A.8, OD-SIZE), once the full commit may have run:
+        accepted, or of unknown fate (the detail then says so); the result
+        then carries `may_include_unlisted: true`. It is null after a
+        refusal, after "There are no changes to commit." and after a failed
+        job (round 3, S1, S6, C3).
         """
         others = [
             redact_and_cut(admin, call.secrets, MAX_RETURNED_CHARACTERS)
@@ -1659,7 +1665,8 @@ class PaloAltoPanosAdapter:
             call.committed_for_others = others
             detail = (
                 f"{stop.failure.detail}; the full commit may also have committed "
-                f"the changes of: {', '.join(others)}"
+                f"the changes of: {', '.join(others)}, and any other change "
+                "pending on the device"
             )
             raise _Abort(dataclasses.replace(stop.failure, detail=detail)) from None
         call.committed_for_others = others if job is not None else None
@@ -2594,6 +2601,15 @@ def _positive_seconds(value: float, name: str) -> float:
     if not math.isfinite(seconds) or seconds <= 0:
         raise ValueError(f"{name} must be positive and finite")
     return seconds
+
+
+def _unlisted(call: _Call) -> Optional[bool]:
+    """Return `may_include_unlisted`: true whenever a full commit may have run.
+
+    The full commit commits every pending change on the device, not only
+    the changes the device listed in its refusal (round 3, S7 and C2 B).
+    """
+    return True if call.committed_for_others is not None else None
 
 
 def _with_tail(detail: str, tail: str, secrets: Set[str]) -> str:

@@ -247,7 +247,11 @@ class RuleResult:
     unknown (OD-COMMIT-UNKNOWN); `observed` is set whenever a rule was read.
     `committed_for_others` is set only when a full commit was sent under
     blocked_commit_policy "full_commit_with_consent": the administrators
-    whose changes it committed with the module's own.
+    the device named in its refusal. The consent covers every pending change
+    on the device, and the full commit commits all of them, also changes the
+    device did not list, so `may_include_unlisted` is true whenever
+    `committed_for_others` is set, and null otherwise (decided by the owner
+    on round-3 findings S7 and C2 part B).
     """
 
     request_id: str
@@ -265,6 +269,7 @@ class RuleResult:
     retry_after_seconds: Optional[int] = None
     vendor_response: VendorResponse = field(default_factory=VendorResponse)
     committed_for_others: Optional[List[str]] = None
+    may_include_unlisted: Optional[bool] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Return the JSON object of A.7."""

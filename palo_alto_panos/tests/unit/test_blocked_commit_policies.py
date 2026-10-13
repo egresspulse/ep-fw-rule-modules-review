@@ -3,8 +3,10 @@
 Decided by the Client on 2026-10-12. keep_staged leaves the change in the
 candidate and sends no commit (state staged); the next call with activate
 true retries. full_commit_with_consent sends one full commit only when the
-context also carries blocked_commit_consent true, and names the other
-administrators in committed_for_others; without the consent it behaves as
+context also carries blocked_commit_consent true; the consent covers every
+pending change on the device. It names the administrators the device listed
+in committed_for_others, with may_include_unlisted true, since a change the
+device did not list is committed too; without the consent it behaves as
 undo_and_retry and says so. Any other value is VALIDATION. Neither of the
 first two policies ever sends a full commit.
 """
@@ -30,6 +32,8 @@ from support import (
 from palo_alto_panos import Context
 
 OTHER_RULE = "change-of-admin2"
+THIRD_ADMIN = "admin3"
+THIRD_OBJECT = "object-of-admin3"
 FULL_COMMIT = "<commit></commit>"
 
 
@@ -84,6 +88,7 @@ def test_keep_staged_leaves_the_change_and_sends_no_other_commit() -> None:
     assert set(result.created_objects) >= {RULE, SRC_OBJECT, DST_OBJECT, SVC_OBJECT}
     assert len(fw.commits()) == 1 and full_commits(fw) == 0
     assert result.committed_for_others is None
+    assert result.may_include_unlisted is None
     assert ("rule", RULE) in fw.staged_by(ADMIN)
 
 
@@ -143,6 +148,7 @@ def test_full_commit_with_consent_commits_everyone_and_names_them() -> None:
     assert (result.succeeded, result.state) == (True, "enforced")
     assert result.error_class is None
     assert result.committed_for_others == [OTHER_ADMIN]
+    assert result.may_include_unlisted is True
     assert result.activation_id is not None
     assert len(fw.commits()) == 2 and full_commits(fw) == 1
     assert "partial" in fw.commits()[0]
@@ -150,6 +156,33 @@ def test_full_commit_with_consent_commits_everyone_and_names_them() -> None:
     assert fw.running.rule(OTHER_RULE) is not None
     assert fw.dirty == {}
     assert result.to_dict()["committed_for_others"] == [OTHER_ADMIN]
+    assert result.to_dict()["may_include_unlisted"] is True
+
+
+def test_full_commit_takes_an_unlisted_change_along_and_says_so() -> None:
+    """S7, C2 part B: consent covers every pending change on the device.
+
+    A third administrator's address object is pending; the device's refusal
+    lists rule changes only. The full commit takes the object along too:
+    committed_for_others names the listed administrator alone, and the
+    result carries may_include_unlisted true.
+    """
+    fw = blocked_firewall()
+    entry = {"@name": THIRD_OBJECT, "ip-netmask": "192.0.2.77"}
+    fw.add_object("address", entry, running=False)
+    fw.dirty[("address", THIRD_OBJECT)] = THIRD_ADMIN
+    ctx = context(
+        blocked_commit_policy="full_commit_with_consent",
+        blocked_commit_consent=True,
+    )
+    result = adapter_with(fw).apply_block_rule(ctx, block_payload())
+    assert (result.succeeded, result.state) == (True, "enforced")
+    assert result.committed_for_others == [OTHER_ADMIN]
+    assert result.may_include_unlisted is True
+    assert THIRD_ADMIN not in (result.error_detail or "")
+    assert THIRD_OBJECT in fw.running.objects("address")
+    assert fw.dirty == {}
+    assert result.to_dict()["may_include_unlisted"] is True
 
 
 def test_full_commit_job_that_fails_names_nobody() -> None:
@@ -163,6 +196,7 @@ def test_full_commit_job_that_fails_names_nobody() -> None:
     result = adapter_with(fw).apply_block_rule(ctx, block_payload())
     assert (result.succeeded, result.error_class) == (False, "ACTIVATION_FAILED")
     assert result.committed_for_others is None
+    assert result.may_include_unlisted is None
     assert full_commits(fw) == 1
 
 
@@ -179,6 +213,7 @@ def test_full_commit_activate_with_consent() -> None:
     result = adapter.activate(ctx)
     assert (result.succeeded, result.state) == (True, "enforced")
     assert result.committed_for_others == [OTHER_ADMIN]
+    assert result.may_include_unlisted is True
     assert full_commits(fw) == 1
 
 
@@ -201,6 +236,7 @@ def test_full_commit_without_consent_behaves_as_undo_and_retry(
     assert fw.candidate.rule(RULE) is None
     assert full_commits(fw) == 0
     assert result.committed_for_others is None
+    assert result.may_include_unlisted is None
 
 
 def test_consent_alone_does_not_send_a_full_commit() -> None:
@@ -263,4 +299,5 @@ def test_unblocked_commit_is_the_same_under_every_policy(policy: str) -> None:
     result = adapter_with(fw).apply_block_rule(ctx, block_payload())
     assert (result.succeeded, result.state) == (True, "enforced")
     assert result.committed_for_others is None
+    assert result.may_include_unlisted is None
     assert len(fw.commits()) == 1 and full_commits(fw) == 0

@@ -50,7 +50,7 @@ The Builder delivers the vendor module as standalone code. The Client integrates
    >
    > - `undo_and_retry` (the default, also when the field is absent): the module removes its own staged change of that call through the clean-failure path of A.2.8 and sends no further activation request; `state: failed`.
    > - `keep_staged`: the module leaves its change staged and sends no further activation request; `state: staged`, `succeeded: false`. The next call with `activate: true` retries the activation.
-   > - `full_commit_with_consent`: only when the context also carries `vendor_options.blocked_commit_consent: true`, the module sends one activation that includes the other administrators' changes, waits for it, reads back as A.2.6 requires, and names those administrators in the result field `committed_for_others`. Without that consent it behaves as `undo_and_retry` and says so in `error_detail`.
+   > - `full_commit_with_consent`: only when the context also carries `vendor_options.blocked_commit_consent: true`, the module sends one activation that includes the other administrators' changes, waits for it, reads back as A.2.6 requires, and names in the result field `committed_for_others` the administrators the device named in its refusal. The consent covers every pending change on the device: the activation commits all of them, also changes the device did not list or that were staged after the refusal, so the result also carries `may_include_unlisted: true` (decided by the owner on 2026-10-13, round-3 review findings S7 and C2 part B). Without that consent it behaves as `undo_and_retry` and says so in `error_detail`.
    >
    > Any other value of either field is `VALIDATION`. The module never sends an activation that includes another administrator's changes under the first two policies, and never without the consent field. `activate()` and `verify_status()` that meet the refusal return the same class. The vendor part states how the device signals the refusal.
 8. **Clean failure.** When a call fails part of the way, the module removes the objects it created for that call and nothing else, and discards its own staged, uncommitted changes. No object created by the module outlives the last rule that uses it.
@@ -243,11 +243,12 @@ The provider block payload of A.4.7 has the same fields, with `source` replaced 
   "observed": null,
   "retry_after_seconds": null,
   "vendor_response": {"http_status": 200, "vendor_code": null, "excerpt": ""},
-  "committed_for_others": null
+  "committed_for_others": null,
+  "may_include_unlisted": null
 }
 ```
 
-`committed_for_others` is null, or the list of administrators whose changes an activation took along under `blocked_commit_policy: full_commit_with_consent` (OD-COMMIT-BLOCKED, A.2.7).
+`committed_for_others` is null, or the list of administrators the device named in its refusal when an activation under `blocked_commit_policy: full_commit_with_consent` may have run (OD-COMMIT-BLOCKED, A.2.7). `may_include_unlisted` is null when `committed_for_others` is null, and `true` when it is set: that activation commits every pending change on the device, so changes of administrators the list does not name may have been committed too.
 
 `state` is one of `enforced`, `staged`, `activating`, `absent`, `in_force_unproven`, `failed`. A transient vendor fault is never raised as an exception: it is returned as `succeeded: false` with `retryable: true`. An exception is allowed only for a programming error in the caller, and the only such error is a missing required field of the context. Every other value of the context or of a payload that the module cannot accept, whatever its type or size, is `VALIDATION`. Every answer of the firewall that the module cannot read is `VENDOR_ERROR`, returned after the undo steps of A.2.8.
 

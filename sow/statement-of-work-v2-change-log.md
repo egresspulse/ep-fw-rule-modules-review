@@ -210,3 +210,12 @@ These rows are not counted in the totals above, which cover the sources of versi
 | V1.21 marked VERIFIED for the owner of the key; the partial commit for another administrator stays open | Fact F1 | 1.6, V1.21 |
 | P8 rewritten: the default policy fails cleanly and names the administrator; `keep_staged` stays staged, then enforced | Fact F4, OD-COMMIT-BLOCKED | 1.6, P8 |
 | Decision table gains row 17, OD-COMMIT-BLOCKED | Client decision of 2026-10-12 | This file, "Decisions on the open questions" |
+
+## Changes of 2026-10-13: consent covers all pending changes (round-3 findings S7 and C2 part B)
+
+Decided by the owner on 2026-10-13. These rows are not counted in the totals above.
+
+| Change | Source | Where in version 2 |
+|---|---|---|
+| OD-COMMIT-BLOCKED, `full_commit_with_consent`: the consent covers every pending change on the device; `committed_for_others` names the administrators the device named in its refusal; the result carries `may_include_unlisted: true` | Owner decision on round-3 findings S7 and C2 part B (`reviews/round-3-review.md`) | A.2.7 |
+| Result field `may_include_unlisted` added to the sample and defined; the definition of `committed_for_others` restated as the administrators the device named | Same | A.7 |
