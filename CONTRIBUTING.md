@@ -21,14 +21,25 @@ is not merged.
 
 5. Never force-push. Never push to `main`. One pull request per round, into
    `main`. The owner merges it.
-6. Before every push, run these from the repository root. The first two must
-   print nothing; the third must print only the assigned identity, once:
+6. Before every push, run these from the repository root. The first three
+   must print nothing; the fourth must print only the assigned identity, once:
 
    ```
-   git diff origin/main...HEAD | LC_ALL=C grep -nP '^\+.*[^\x00-\x7F]'
+   git -c core.quotePath=false diff --no-color --no-renames --text --no-ext-diff --no-textconv --submodule=short --ignore-submodules=none origin/main...HEAD | LC_ALL=C perl -ne 'print "$.: $_" if /^\+.*[^\x00-\x7F]/'
+   git log --encoding=UTF-8 origin/main..HEAD --format='%B' | LC_ALL=C perl -ne 'print "$.: $_" if /[^\x00-\x7F]/'
    git log origin/main..HEAD --format='%B' | grep -inE 'co-authored|generated (by|with)|session_'
    git log origin/main..HEAD --format='%an %ae %cn %ce' | sort -u
    ```
+
+   The first checks every added line, binary files included, and the name of
+   every new or renamed file that has content; a rename shows the whole file,
+   and a hit in its old content is still a file to fix. The second checks the
+   commit messages. Read the output and any error message: the exit status is
+   not the result (a failed `git diff`, for example on a ref that was not
+   fetched, prints only an error), and the number before each hit is a line
+   of the command's output, not of a file. Before posting a pull request,
+   check its text the same way, from the file that holds it:
+   `LC_ALL=C perl -ne 'print "$.: $_" if /[^\x00-\x7F]/' <file>`.
 
 ## Code and tests
 
