@@ -1,1 +1,2 @@
 -r palo_alto_panos/requirements-dev.txt
+-r cisco_fmc/requirements-dev.txt

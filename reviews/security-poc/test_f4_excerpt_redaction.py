@@ -16,7 +16,7 @@ from conftest import FakeWire, fake_factory, json_answer, make_context
 from palo_alto_panos import Credentials, PaloAltoPanosAdapter
 
 KEY = "DUMMYKEYabcdefghijklmnopqrstuvwxyz0123456789"
-SLASH_KEY = "DUMMY/KEY/abcdefghijklmnop"
+SLASH_KEY = "DUMMY/KEY/abcdefghijklmnop"  # gitleaks:allow (synthetic fixture for the redaction proof)
 
 
 def _body_with_key_at(offset: int, key_text: str) -> str:

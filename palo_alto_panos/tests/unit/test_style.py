@@ -97,7 +97,15 @@ def test_the_module_carries_its_own_pinned_test_requirements() -> None:
     assert all("==" in line for line in lines)
     root = MODULE_ROOT.parent / "requirements-dev.txt"
     if root.exists():
-        assert root.read_text(encoding="ascii").split() == [
-            "-r",
-            f"{MODULE_ROOT.name}/requirements-dev.txt",
-        ]
+        # The repository's file pins nothing itself: every line includes one
+        # module's own file, and this module's file is one of them.
+        root_lines = root.read_text(encoding="ascii").splitlines()
+        includes = [line.split() for line in root_lines if line.strip()]
+        assert all(
+            len(parts) == 2
+            and parts[0] == "-r"
+            and parts[1].endswith("/requirements-dev.txt")
+            and parts[1].count("/") == 1
+            for parts in includes
+        ), includes
+        assert ["-r", f"{MODULE_ROOT.name}/requirements-dev.txt"] in includes

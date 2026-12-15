@@ -1,0 +1,12 @@
+# Findings in past commits that are not credentials. The working tree no
+# longer holds these values; the entries keep full-history scans green.
+#
+# Synthetic key-shaped fixture of the PAN-OS redaction proof (also marked
+# inline with gitleaks:allow in the current file).
+19cd19e960787badb93a5f1cf327b8762c396fdf:reviews/security-poc/test_f4_excerpt_redaction.py:generic-api-key:19
+# Example values quoted from Cisco's public troubleshooting note TZ-215918
+# (a documentation sample against a private 10.x address); replaced with
+# placeholders in the current file.
+cc2981afac1df55fae027eac4ce41799454366e2:sow/vendor-facts-cisco-management-center.md:curl-auth-header:24
+cc2981afac1df55fae027eac4ce41799454366e2:sow/vendor-facts-cisco-management-center.md:generic-api-key:27
+cc2981afac1df55fae027eac4ce41799454366e2:sow/vendor-facts-cisco-management-center.md:generic-api-key:28
