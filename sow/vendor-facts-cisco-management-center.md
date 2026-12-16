@@ -21,11 +21,11 @@ Source abbreviations:
 ## 1. AUTHENTICATION
 
 - **Token request.** `POST https://<management_center_IP_or_name>/api/fmc_platform/v1/auth/generatetoken`. "Include the username and password as a basic authentication header. The POST body should be blank."
-  - Example: `curl --request POST 'https://10.10.10.1/api/fmc_platform/v1/auth/generatetoken' --header 'Authorization: Basic Y2lzY291c2VyOmNpc2NwYXBpdXNlcg==' -k -i`
+  - Example: `curl --request POST 'https://10.10.10.1/api/fmc_platform/v1/auth/generatetoken' --header 'Authorization: Basic <base64 of user:password>' -k -i`
   - Source: TZ-215918; same URL and wording in QSG-770-CONN.
 - **Response headers** (all token data is in headers), example from TZ-215918:
-  - `X-auth-access-token: aa6f8326-0a0c-4f48-9d85-7a920c0fdca5`
-  - `X-auth-refresh-token: 674e87d1-1572-4cd1-b86d-3abec04ca59d`
+  - `X-auth-access-token: <access token>`
+  - `X-auth-refresh-token: <refresh token>`
   - `DOMAIN_UUID: e276abec-e0f2-11e3-8169-6d9ed49b625f`
   - `DOMAINS: [{"name":"Global","uuid":"e276abec-e0f2-11e3-8169-6d9ed49b625f"}]`
 - **Lifetime.** "authentication tokens are valid for 30 minutes, and can be refreshed up to three times." Source: QSG-770-CONN, TZ-215918.

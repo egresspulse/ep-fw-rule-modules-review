@@ -165,7 +165,7 @@ tools of `requirements-dev.txt`:
 pytest -W error -q -p no:cacheprovider          # unit and replay tests; the lab suite is deselected
 python tests/synthetic.py                      # rewrite the synthetic recordings
 python tests/mutation_probes.py                # the twelve mutation probes of A.9
-mypy --strict src; ruff check .; black --check -l 88 .; flake8 --config ../.flake8 src tests
+mypy --strict src; ruff check .; black --check -l 88 .; flake8 src tests
 bandit -r src --severity-level medium
 ```
 

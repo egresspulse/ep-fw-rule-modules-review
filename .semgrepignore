@@ -1,0 +1,3 @@
+# semgrep reads this file instead of its built-in ignore list, which skips
+# tests/ folders. It lists nothing on purpose: the gate in README.md scans
+# every file git tracks under the paths it is given (src and tests).
